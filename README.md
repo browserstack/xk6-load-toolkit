@@ -379,8 +379,10 @@ default export: a script that writes `import { Client } from "k6/net/grpc"`,
 cannot recover the samples k6 drops for timed-out calls.
 
 The Go code that uses the hooks (`internal/grpccapture/hook.go`,
-`internal/throughput/grpc_hook.go`) builds only against the patched k6; with
-`-tags stock_k6` it compiles to no-ops, which is how the unit tests run.
+`internal/throughput/grpc_hook.go`) builds only against the patched k6, with
+`-tags k6patched`, which `build.sh` passes to xk6 (with xk6's default
+`-trimpath` and `-ldflags=-s -w`). Without the tag it compiles to no-ops, so a
+plain `go test ./...` runs against stock k6.
 
 ## Distribution
 
@@ -440,7 +442,7 @@ interface; the root package hands it over.
 ## Tests
 
 ```sh
-go test -tags stock_k6 ./...      # unit tests, against stock k6
+go test ./...                     # unit tests, against stock k6
 scripts/release-gate_test.sh
 GOOS=linux GOARCH=amd64 ./build.sh --output dist/k6 && \
   scripts/release-gate.sh --binary dist/k6 --arch amd64   # compiles the hooked code

@@ -11,8 +11,9 @@
 # "k6Patches" (optional) lists repo-relative patch files applied to the k6 source
 # before the build: the pinned k6 module is fetched through the Go module proxy,
 # copied to a fixed directory, patched with `git apply`, and handed to xk6 with
-# --replace. A patch that no longer applies (k6 version drift) fails the build,
-# and so does a binary that was not linked against the patched copy.
+# --replace, with -tags k6patched so the code that uses the patched k6's hooks
+# is compiled in. A patch that no longer applies (k6 version drift) fails the
+# build, and so does a binary that was not linked against the patched copy.
 #
 # Each manifest entry has exactly one of:
 #   "repoPath": a directory relative to --repo-root  -> --with <module>=<dir>
@@ -115,6 +116,9 @@ if [[ ${#K6_PATCHES[@]} -gt 0 ]]; then
     echo "[build] patched k6 ${K6_VERSION} with ${patch_path}"
   done
   REPLACE_ARGS=(--replace "${K6_MODULE}=${PATCHED_K6_DIR}")
+  # The code that uses the patched k6's hooks builds only with -tags k6patched. --build-flags
+  # replaces xk6's defaults, so they are repeated here unchanged.
+  REPLACE_ARGS+=(--build-flags -trimpath --build-flags "-ldflags=-s -w" --build-flags -tags=k6patched)
 fi
 
 mkdir -p "$(dirname "$OUTPUT")"

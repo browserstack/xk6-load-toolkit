@@ -4,8 +4,9 @@
 //
 // It observes calls through the go.k6.io/k6/v2/lib/netext/grpccapture hook that
 // patches/k6-grpc-capture.patch adds to k6's gRPC stats handler, so the recording part
-// builds only against the patched k6 that build.sh produces (see hook.go). Built with
-// -tags stock_k6 the capability compiles to a no-op, which is how the unit tests run.
+// builds only against the patched k6 that build.sh produces, which passes -tags k6patched (see
+// hook.go). Without that tag the capability compiles to a no-op, which is how a plain
+// `go test ./...` runs against stock k6.
 //
 // What it keeps: calls from at most maxCapturingVUs VUs, chosen by a seeded shuffle of the
 // run's VU ids; at most one sample per (scenario, call name, status code); at most

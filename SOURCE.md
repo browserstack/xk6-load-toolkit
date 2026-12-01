@@ -106,7 +106,7 @@ All in this repository at the same commit:
 | File | Role |
 |---|---|
 | [`extensions.json`](extensions.json) | The manifest: the k6 version, the k6 patches and every extension with its pinned version. |
-| [`build.sh`](build.sh) | Applies the k6 patches to a copy of the pinned k6 source at `/tmp/xk6-load-toolkit/k6-<version>-patched`, turns the manifest into `xk6 build --k6-version … --with <module>@<version> … --replace go.k6.io/k6/v2=<that directory>` and runs it with CGO off. |
+| [`build.sh`](build.sh) | Applies the k6 patches to a copy of the pinned k6 source at `/tmp/xk6-load-toolkit/k6-<version>-patched`, turns the manifest into `xk6 build --k6-version … --with <module>@<version> … --replace go.k6.io/k6/v2=<that directory> --build-flags -trimpath --build-flags "-ldflags=-s -w" --build-flags -tags=k6patched` and runs it with CGO off. |
 | [`patches/`](patches) | The k6 patches listed above. |
 | [`scripts/release-gate.sh`](scripts/release-gate.sh) | Reads the binary's `go version -m` output and fails unless every pin above is linked at exactly its version, and k6 is replaced by exactly the patched copy. |
 | This file | The builder stage below, the toolchain pins and the component list. |

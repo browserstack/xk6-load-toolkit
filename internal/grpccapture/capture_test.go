@@ -21,8 +21,8 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-// Run with `go test -tags stock_k6 ./...` against stock k6, or plain `go test` against the
-// patched k6 that build.sh produces.
+// Plain `go test ./...` runs against stock k6 (the recorder is tested directly; hook.go needs
+// the patched k6 and the k6patched tag, which only build.sh sets).
 
 func baseEnv() *Config {
 	return &Config{File: "/tmp/unused", TotalVUs: 1, MaxSuccess: 20, MaxErrors: 30}

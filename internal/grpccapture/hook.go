@@ -1,4 +1,4 @@
-//go:build !stock_k6
+//go:build k6patched
 
 package grpccapture
 

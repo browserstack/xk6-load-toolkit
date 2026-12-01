@@ -205,6 +205,7 @@ k6-linux-amd64: go1.26.11
 	dep	lukechampine.com/frand	v1.4.2	h1:redacted
 	build	-buildmode=exe
 	build	-compiler=gc
+	build	-tags=k6patched
 	build	-trimpath=true
 	build	CGO_ENABLED=0
 	build	GOARCH=amd64
