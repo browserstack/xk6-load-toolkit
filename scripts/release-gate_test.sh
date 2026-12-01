@@ -22,6 +22,10 @@ expect pass "recorded build matches the manifest" --buildinfo "$INFO" --arch amd
 PATCHED='/tmp/xk6-load-toolkit/k6-v2.2.0-patched'
 expect fail "k6Patches declared but k6 not replaced" \
   --buildinfo "$(edit 's|^(\tdep\tgo.k6.io/k6/v2\t.*)\n\t=>\t[^\n]*$|$1|; $_ = "" if m|^\t=>\t/tmp/xk6-load-toolkit/|')" --arch amd64
+expect fail "k6Patches declared but built without -tags k6patched" \
+  --buildinfo "$(edit '$_ = "" if m|^\tbuild\t-tags=|')" --arch amd64
+expect fail "k6Patches declared but another tag set" \
+  --buildinfo "$(edit 's|^(\tbuild\t-tags=)k6patched|${1}other|')" --arch amd64
 expect fail "k6 replaced by another directory" \
   --buildinfo "$(edit "s|\Q$PATCHED\E|/tmp/other-k6|")" --arch amd64
 expect pass "no k6Patches: unreplaced k6 passes" \

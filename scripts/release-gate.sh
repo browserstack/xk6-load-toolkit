@@ -7,7 +7,8 @@
 #
 # Fails unless: GOOS=linux, GOARCH=<arch> and CGO_ENABLED=0; go.k6.io/k6/v2 is
 # linked at the manifest's k6Version, not replaced, or, when the manifest lists
-# k6Patches, replaced by exactly the patched copy build.sh makes; every
+# k6Patches, replaced by exactly the patched copy build.sh makes and built with
+# -tags k6patched; every
 # "version" entry is linked at exactly
 # that version and not replaced; every "repoPath" entry is linked; and no other
 # xk6-* module is linked, except ones k6 itself requires (read from k6's go.mod
@@ -61,6 +62,10 @@ if [[ "$k6_patches" -gt 0 ]]; then
   k6_patched_dir="/tmp/xk6-load-toolkit/k6-${k6_want}-patched"
   [[ "$k6_line" == "go.k6.io/k6/v2 $k6_want 1 $k6_patched_dir" ]] ||
     fail "go.k6.io/k6/v2 linked as '${k6_line:-<missing>}', want $k6_want replaced by $k6_patched_dir (k6Patches)"
+  # Without the tag the code that uses the patched k6's hooks compiles to no-ops (capture and
+  # gRPC pacing silently off), so a patched binary must carry it.
+  [[ ",$(setting -tags)," == *",k6patched,"* ]] ||
+    fail "built without -tags k6patched (got '$(setting -tags)'); the gRPC hook code would be left out"
 else
   [[ "$k6_line" == "go.k6.io/k6/v2 $k6_want 0" ]] || fail "go.k6.io/k6/v2 linked as '${k6_line:-<missing>}', want $k6_want (not replaced)"
 fi
