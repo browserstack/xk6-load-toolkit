@@ -51,7 +51,9 @@ type Config struct {
 }
 
 // ExcludeRule names calls by their row name or full method. A path rule compares with one
-// leading "/" trimmed from both sides; a regex rule is tried with and without it.
+// leading "/" trimmed from both sides; a regex rule is tried with and without it. A regex that
+// does not compile (Go RE2 syntax) excludes nothing, so a rule written for another regex
+// engine never stops a run.
 type ExcludeRule struct {
 	Pattern string `json:"pattern"`
 	Regex   bool   `json:"regex"`
@@ -73,11 +75,6 @@ func (c *Config) Validate() error {
 	for i, r := range c.Exclude {
 		if r.Pattern == "" {
 			return fmt.Errorf("grpcCapture.exclude[%d].pattern: required", i)
-		}
-		if r.Regex {
-			if _, err := regexp.Compile(r.Pattern); err != nil {
-				return fmt.Errorf("grpcCapture.exclude[%d].pattern: invalid regex: %w", i, err)
-			}
 		}
 	}
 	return nil
@@ -134,7 +131,11 @@ func resolve(c *Config) config {
 	for _, r := range c.Exclude {
 		rule := excludeRule{pattern: r.Pattern}
 		if r.Regex {
-			rule.regex = regexp.MustCompile(r.Pattern) // validated
+			re, err := regexp.Compile(r.Pattern)
+			if err != nil {
+				continue
+			}
+			rule.regex = re
 		}
 		cfg.exclude = append(cfg.exclude, rule)
 	}

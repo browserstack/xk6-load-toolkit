@@ -107,7 +107,7 @@ func jsonOf(v any) string {
 func TestConfigValidateAndResolve(t *testing.T) {
 	c := &Config{
 		File: "/x", TotalVUs: 40, VUSeed: -1, MaxSuccess: 10, MaxErrors: 15,
-		Exclude: []ExcludeRule{{Pattern: "/a.B/C"}, {Pattern: "^/pay\\.", Regex: true}},
+		Exclude: []ExcludeRule{{Pattern: "/a.B/C"}, {Pattern: "(", Regex: true}, {Pattern: "^/pay\\.", Regex: true}},
 	}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
@@ -119,6 +119,7 @@ func TestConfigValidateAndResolve(t *testing.T) {
 	if cfg.maxCapturingVUs != defaultMaxCapturingVUs || cfg.maxErrorsPerScenario != defaultMaxErrorsPerScenario {
 		t.Fatalf("defaults %+v", cfg)
 	}
+	// The regex that does not compile is skipped, not an error.
 	if len(cfg.exclude) != 2 || cfg.exclude[0].pattern != "/a.B/C" || cfg.exclude[1].regex == nil {
 		t.Fatalf("exclude %+v", cfg.exclude)
 	}
@@ -130,7 +131,6 @@ func TestConfigValidateAndResolve(t *testing.T) {
 		"no file":       {},
 		"negative cap":  {File: "/x", MaxErrors: -1},
 		"empty pattern": {File: "/x", Exclude: []ExcludeRule{{}}},
-		"bad regex":     {File: "/x", Exclude: []ExcludeRule{{Pattern: "(", Regex: true}}},
 	} {
 		if bad.Validate() == nil {
 			t.Errorf("%s: want a validation error", name)

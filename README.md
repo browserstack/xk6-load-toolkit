@@ -106,7 +106,7 @@ whatever way the script imports `k6/net/grpc`.
 | `maxCapturingVUs` | how many VUs capture (default 20) |
 | `maxSuccess`, `maxErrors` | distinct successful / failing calls kept |
 | `maxErrorsPerScenario` | failing calls kept per scenario (default 13) |
-| `exclude` | `[{ "pattern": "...", "regex": false }]`: OK calls never kept, matched on the call name or full method with one leading `/` trimmed |
+| `exclude` | `[{ "pattern": "...", "regex": false }]`: OK calls never kept, matched on the call name or full method with one leading `/` trimmed; a regex that does not compile (RE2) is skipped |
 
 One sample is kept per (scenario, call name, status code). Messages are
 protojson, cut at 64 KB; each metadata map is cut at 16 KB. A file that cannot
