@@ -46,6 +46,16 @@ type rowView struct {
 	verdictFailed bool
 	joined        bool
 	resolved      map[int]string
+
+	// gRPC rows only: proto is protocolGRPC or protocolGRPCStream (empty on
+	// every other row), grpcName the row name, grpcCode a call's status code,
+	// and the stream counters of a summed stream row.
+	proto         string
+	grpcName      string
+	grpcCode      string
+	streamsOpened int64
+	msgsSent      int64
+	msgsReceived  int64
 }
 
 type builtin struct {
@@ -56,11 +66,16 @@ type builtin struct {
 }
 
 // requestBuiltins are the computed values available to sink.columns. Each one
-// covers both HTTP request rows and WebSocket rows.
+// covers HTTP request rows, WebSocket rows and gRPC rows.
 var requestBuiltins = map[string]builtin{
-	"timestamp":     {kind: kindInt, num: func(v *rowView) int64 { return v.timestamp }},
-	"scenario":      {kind: kindString, str: func(v *rowView) string { return nonEmpty(v.tags["scenario"], "default") }},
-	"status":        {kind: kindString, str: func(v *rowView) string { return nonEmpty(v.tags["status"], "0") }},
+	"timestamp": {kind: kindInt, num: func(v *rowView) int64 { return v.timestamp }},
+	"scenario":  {kind: kindString, str: func(v *rowView) string { return nonEmpty(v.tags["scenario"], "default") }},
+	"status": {kind: kindString, str: func(v *rowView) string {
+		if v.proto != "" {
+			return v.grpcCode
+		}
+		return nonEmpty(v.tags["status"], "0")
+	}},
 	"statusMessage": {kind: kindString, str: statusMessage},
 	"errorCount":    {kind: kindInt, num: errorCount},
 	"url":           {kind: kindString, str: rowURL},
@@ -89,6 +104,12 @@ var requestBuiltins = map[string]builtin{
 			return 0
 		}
 	}},
+	// protocol is empty on HTTP and WebSocket rows; gRPC rows carry
+	// protocolGRPC or protocolGRPCStream.
+	"protocol":      {kind: kindString, str: func(v *rowView) string { return v.proto }},
+	"streamsOpened": {kind: kindInt, num: func(v *rowView) int64 { return v.streamsOpened }},
+	"msgsSent":      {kind: kindInt, num: func(v *rowView) int64 { return v.msgsSent }},
+	"msgsReceived":  {kind: kindInt, num: func(v *rowView) int64 { return v.msgsReceived }},
 }
 
 // assertionBuiltins are the computed values available to sink.assertionColumns.
@@ -132,6 +153,7 @@ type column struct {
 	budget         *distinctBudget
 	joinDefault    *string
 	joinDefaultNum uint64 // joinDefault parsed, for kindUint
+	omitEmpty      bool   // leave the column out when its value is "", 0 or false
 }
 
 // condition holds when its source reads equals, or any non-empty value when
@@ -193,7 +215,7 @@ func compileColumns(specs []ColumnSpec, builtins map[string]builtin, constants m
 			return nil, fmt.Errorf("%s.from: at least one source is required", where)
 		}
 		key, _ := json.Marshal(spec.Name)
-		col := column{key: append(key, ':'), kind: kindString}
+		col := column{key: append(key, ':'), kind: kindString, omitEmpty: spec.OmitEmpty}
 		for j, raw := range spec.From {
 			src, kind, err := parseSource(raw, builtins, constants)
 			if err != nil {
@@ -351,23 +373,39 @@ func parseSource(raw string, builtins map[string]builtin, constants map[string]s
 // escaping matches a json.Marshal of an equivalent struct byte for byte.
 func (cols columns) appendRow(buf []byte, v *rowView) []byte {
 	buf = append(buf, '{')
+	written := 0
 	for i := range cols {
 		c := &cols[i]
-		if i > 0 {
+		start := len(buf)
+		if written > 0 {
 			buf = append(buf, ',')
 		}
 		buf = append(buf, c.key...)
+		var empty bool
 		switch c.kind {
 		case kindInt:
-			buf = strconv.AppendInt(buf, c.sources[0].builtin.num(v), 10)
+			n := c.sources[0].builtin.num(v)
+			empty = n == 0
+			buf = strconv.AppendInt(buf, n, 10)
 		case kindBool:
-			buf = strconv.AppendBool(buf, c.sources[0].builtin.boolean(v))
+			b := c.sources[0].builtin.boolean(v)
+			empty = !b
+			buf = strconv.AppendBool(buf, b)
 		case kindUint:
-			buf = strconv.AppendUint(buf, c.uintValue(v), 10)
+			n := c.uintValue(v)
+			empty = n == 0
+			buf = strconv.AppendUint(buf, n, 10)
 		default:
-			encoded, _ := json.Marshal(c.stringValue(i, v))
+			value := c.stringValue(i, v)
+			empty = value == ""
+			encoded, _ := json.Marshal(value)
 			buf = append(buf, encoded...)
 		}
+		if empty && c.omitEmpty {
+			buf = buf[:start]
+			continue
+		}
+		written++
 	}
 	return append(buf, '}')
 }
@@ -464,6 +502,9 @@ func truncateRunes(s string, n int) string {
 }
 
 func statusMessage(v *rowView) string {
+	if v.proto != "" {
+		return grpcStatusMessage(v.grpcCode)
+	}
 	status := nonEmpty(v.tags["status"], "0")
 	if v.ws {
 		if v.wsMessage != "" {
@@ -481,6 +522,15 @@ func statusMessage(v *rowView) string {
 }
 
 func errorCount(v *rowView) int64 {
+	switch v.proto {
+	case protocolGRPC:
+		if v.grpcCode == grpcStatusOK {
+			return 0
+		}
+		return 1
+	case protocolGRPCStream:
+		return 0
+	}
 	status := nonEmpty(v.tags["status"], "0")
 	if v.ws {
 		if status == "101" {
@@ -497,6 +547,9 @@ func errorCount(v *rowView) int64 {
 // requestName is the request's name tag (or its url tag when unnamed),
 // prefixed with the method. WebSocket rows carry their metric name instead.
 func requestName(v *rowView) string {
+	if v.proto != "" {
+		return v.grpcName
+	}
 	if v.ws {
 		return v.wsMetric
 	}
@@ -511,6 +564,9 @@ func requestName(v *rowView) string {
 // tag with the name tag on named requests, so the real URL comes from metadata
 // or a legacy tag when either is present.
 func rowURL(v *rowView) string {
+	if v.proto != "" {
+		return v.tags["url"]
+	}
 	if v.ws {
 		return nonEmpty(v.tags["url"], "unknown")
 	}
