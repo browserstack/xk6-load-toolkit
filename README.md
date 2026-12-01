@@ -138,8 +138,9 @@ Rows are posted as `JSONEachRow` to a ClickHouse-HTTP-compatible endpoint
 | `summary` | a one-line run summary file written at stop; see below |
 
 Every key added after the first release (`correlation.verdictMetric`,
-`correlation.joinMetrics`, `hold`, `summary`, `cardinality.exemptMetrics` and the
-column bounds) is optional; without them rows are byte-for-byte what they were.
+`correlation.joinMetrics`, the `correlation.grpc*` keys, `hold`, `summary`,
+`cardinality.exemptMetrics`, the column bounds and `omitEmpty`) is optional;
+without them rows are byte-for-byte what they were.
 
 #### Columns
 
@@ -159,13 +160,20 @@ WebSocket), `errorCount`, `url` (method-prefixed real URL), `requestName`
 (method-prefixed name tag, or the metric name on WebSocket rows), `group`, `vus`,
 `duration`, `latency`, `connect`, `bytesSent`, `bytesReceived`.
 
+gRPC rows (see [gRPC rows](#grpc-rows)) read the same built-ins plus `protocol`
+(empty on request and WebSocket rows, `grpc` or `grpc_stream` on gRPC rows),
+`streamsOpened`, `msgsSent` and `msgsReceived` (0 on every other row).
+`protocol` requires `correlation.grpcCallMetric` or `grpcStreamMetrics`; the three
+counters require `grpcStreamMetrics`.
+
 Request rows can also read `failedVerdict`: `1` when the
 `correlation.verdictMetric` sample reported a failure, `0` when it reported
 success and `-1` when none arrived (and on WebSocket rows). It requires
 `correlation.verdictMetric`.
 
 Check rows (`assertionColumns`): `timestamp`, `parentLabel` and `parentStatus`
-(the name/url and status of the same VU's previous request), `failed`.
+(the name/url and status of the same VU's previous request, or its previous gRPC
+call when gRPC rows are configured), `failed`.
 
 Numeric and boolean built-ins cannot be part of a fallback list.
 
@@ -180,6 +188,10 @@ A string-sourced column can carry optional bounds:
 | `when` | `[{source, equals}]`: all must hold, else the column is empty (`0` for `uint`); without `equals` a condition holds on any non-empty value |
 | `joinDefault` | written on a row a join sample reached when the sources give no valid value; requires `correlation.joinMetrics` |
 
+Any column, computed ones included, can set `omitEmpty: true`: the column is
+left out of a row whose value is `""`, `0` or `false`. Use it for columns only
+some rows carry, such as the gRPC ones, so the other rows stay unchanged.
+
 #### Correlation
 
 | Key | Meaning |
@@ -193,6 +205,57 @@ A string-sourced column can carry optional bounds:
 | `checkMetric` | the check metric (`checks`) |
 | `verdictMetric` | a per-request pass/fail metric (e.g. `http_req_failed`), joined to its request by the same key as the phase metrics; feeds `computed:failedVerdict` |
 | `joinMetrics` | metrics that never form rows: each sample's metadata is merged into the request row carrying the same `bytesIdMetaKey` id (requires `bytesIdMetaKey`). A sample that finds no row adds its value (1 to 1e6, anything else counts as 1) to the `unjoined` counter |
+| `grpcCallMetric` | the metric that forms one gRPC call row per sample (k6: `grpc_req_duration`) |
+| `grpcStreamMetrics` | `{streamsOpened, msgsSent, msgsReceived}`: the gRPC stream counters (k6: `grpc_streams`, `grpc_streams_msgs_sent`, `grpc_streams_msgs_received`), each optional |
+| `grpcReflectionName` | the row name of a call with no `name`, `service`/`method` or `url` tag (k6's server-reflection call); default `__grpc_reflection_connect__`; requires `grpcCallMetric` |
+| `grpcStreamBucket` | the time bucket stream counters are summed in (default `10s`); requires `grpcStreamMetrics` |
+
+#### gRPC rows
+
+Off unless `correlation.grpcCallMetric` or `grpcStreamMetrics` is set; until then
+gRPC samples form no rows. Names are matched exactly, so a script's own `grpc_*`
+metrics are never gRPC rows.
+
+- **Call rows**: every `grpcCallMetric` sample is one row on arrival. `requestName`
+  is the `name` tag, else `/<service>/<method>`, else the `url` tag from its first
+  `/`, else `grpcReflectionName`; `url` is the `url` tag as is; `status` is the
+  `status` tag, or `NO_STATUS` when absent; `statusMessage` is the gRPC enum name
+  for 0 to 16 (`OK` ... `UNAUTHENTICATED`), else the status itself; `errorCount` is
+  0 only for status `0`; `duration` is the call time. With `sendTimeRestamp` the
+  row is stamped at the send instant (sample time minus duration).
+- **The reflection call ending `CANCELLED`** (status `1` on a call named
+  `grpcReflectionName`) forms no row, marks no script data and is never a check's
+  parent. k6 cancels the reflection stream when `connect()` returns, so that
+  status is not a call. Every other reflection status is written, and a named call
+  ending `CANCELLED` stays an error.
+- **Stream rows**: the stream counters are summed per `grpcStreamBucket`, row
+  name, `url`, `scenario`, `group` and every tag and metadata value the columns
+  read, until the next flush, into one row each: `protocol` `grpc_stream`, the
+  three counters, empty `status` and `statusMessage`, `duration` and `errorCount`
+  0, stamped at the first sample.
+- gRPC rows leave on every flush, count as pending for the push marker, share the
+  `buffers.metricMax` cap (overflow is shed and counted) and mark `scriptData`.
+  A finished call becomes its VU's last request for check correlation (label =
+  `requestName`, status = `status`).
+
+```json
+{
+  "correlation": {
+    "grpcCallMetric": "grpc_req_duration",
+    "grpcStreamMetrics": {"streamsOpened": "grpc_streams", "msgsSent": "grpc_streams_msgs_sent",
+                          "msgsReceived": "grpc_streams_msgs_received"}
+  },
+  "columns": [
+    {"name": "protocol", "from": "computed:protocol", "omitEmpty": true},
+    {"name": "streamsOpened", "from": "computed:streamsOpened", "omitEmpty": true},
+    {"name": "msgsSent", "from": "computed:msgsSent", "omitEmpty": true},
+    {"name": "msgsReceived", "from": "computed:msgsReceived", "omitEmpty": true}
+  ]
+}
+```
+
+(Only the keys gRPC adds are shown.) With `omitEmpty`, request and WebSocket
+rows carry none of these columns and stay byte-for-byte what they were.
 
 #### Hold
 
@@ -207,8 +270,8 @@ the same marker, is then not counted again. Requires `correlation.joinMetrics`.
 
 `{dir, totalRows, scriptData, pushAttempted, iteration, iterationThreshold, dataMetricPrefixes}`.
 `totalRows` holds the number of rows delivered. The others are written once with
-`1`: `scriptData` on the first sample whose metric is the check metric or starts
-with a `dataMetricPrefixes` entry, `pushAttempted` before the first POST, and
+`1`: `scriptData` on the first sample whose metric is the check metric, a gRPC
+row metric or starts with a `dataMetricPrefixes` entry, `pushAttempted` before the first POST, and
 `iteration` after `iterationThreshold` (default 3) iterations. Stale markers are
 removed at start. An empty name disables that marker.
 
