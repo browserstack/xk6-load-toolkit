@@ -2,6 +2,7 @@ package sink
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -394,21 +395,23 @@ func TestGRPC_StreamBucketIsConfigurable(t *testing.T) {
 	}
 }
 
-// Samples that differ on a tag a column reads sum into separate rows, so a
-// summed row never mixes two values of that column.
+// Samples that differ on a tag a column reads, directly or through a computed
+// value (computed:vus reads the vu tag), sum into separate rows, so a summed
+// row never mixes two values of that column.
 func TestGRPC_StreamKeyIncludesColumnTags(t *testing.T) {
 	reg := metrics.NewRegistry()
 	b := newGRPCBuffer(t, 0)
 	at := time.Unix(1_700_000_001, 0)
 	b.add(mkSample(reg, grpcStreams, callTags(map[string]string{"instance": "a"}), at, 1))
 	b.add(mkSample(reg, grpcStreams, callTags(map[string]string{"instance": "b"}), at, 1))
+	b.add(mkSample(reg, grpcStreams, callTags(map[string]string{"instance": "b"}), at, 1))
 	b.add(mkSample(reg, grpcStreams, callTags(map[string]string{"instance": "b", "vu": "9"}), at, 1))
 	got := map[string]int64{}
 	for _, r := range decodeGRPCRows(t, drainNow(b)) {
-		got[r.Instance] = r.StreamsOpened
+		got[fmt.Sprintf("%s/%d", r.Instance, r.VUs)] = r.StreamsOpened
 	}
-	if len(got) != 2 || got["a"] != 1 || got["b"] != 2 {
-		t.Fatalf("streamsOpened by instance = %v, want {a:1, b:2}", got)
+	if len(got) != 3 || got["a/3"] != 1 || got["b/3"] != 2 || got["b/9"] != 1 {
+		t.Fatalf("streamsOpened by instance/vus = %v, want {a/3:1, b/3:2, b/9:1}", got)
 	}
 }
 

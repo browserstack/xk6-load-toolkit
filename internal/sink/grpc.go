@@ -79,6 +79,10 @@ func newGRPCEngine(c *CorrelationConfig, cols columns) *grpcEngine {
 				tags[s.tag] = struct{}{}
 			case s.isMeta:
 				meta[s.meta] = struct{}{}
+			case s.builtin != nil:
+				for _, t := range s.builtin.tags {
+					tags[t] = struct{}{}
+				}
 			}
 		}
 	}

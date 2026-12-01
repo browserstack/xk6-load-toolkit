@@ -63,6 +63,9 @@ type builtin struct {
 	str     func(*rowView) string
 	num     func(*rowView) int64
 	boolean func(*rowView) bool
+	// tags names the sample tags the value reads that the gRPC stream key does not already
+	// carry, so summed stream rows are split wherever the rendered value would differ.
+	tags []string
 }
 
 // requestBuiltins are the computed values available to sink.columns. Each one
@@ -81,7 +84,7 @@ var requestBuiltins = map[string]builtin{
 	"url":           {kind: kindString, str: rowURL},
 	"requestName":   {kind: kindString, str: requestName},
 	"group":         {kind: kindString, str: func(v *rowView) string { return v.tags["group"] }},
-	"vus": {kind: kindInt, num: func(v *rowView) int64 {
+	"vus": {kind: kindInt, tags: []string{"vu"}, num: func(v *rowView) int64 {
 		if v.ws {
 			return 0
 		}
