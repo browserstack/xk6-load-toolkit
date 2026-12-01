@@ -14,6 +14,7 @@ import (
 
 	"go.k6.io/k6/v2/errext/exitcodes"
 
+	"github.com/browserstack/xk6-load-toolkit/internal/grpccapture"
 	"github.com/browserstack/xk6-load-toolkit/internal/sink"
 	tagfilter "github.com/browserstack/xk6-load-toolkit/internal/tag-filter"
 	"github.com/browserstack/xk6-load-toolkit/internal/throughput"
@@ -43,6 +44,8 @@ type Config struct {
 	Throughput *throughput.Config `json:"throughput"`
 	TagFilter  *tagfilter.Config  `json:"tagFilter"`
 	Sink       *sink.Config       `json:"sink"`
+	// GRPCCapture records a sample of gRPC calls; needs the k6 gRPC hooks (see README).
+	GRPCCapture *grpccapture.Config `json:"grpcCapture"`
 }
 
 // EnvConfig lists extra variables removed from the process environment in init().
@@ -76,6 +79,14 @@ func Throughput() (*throughput.Config, error) {
 		return nil, configErr
 	}
 	return loadedConfig.Throughput, nil
+}
+
+// GRPCCapture returns the grpcCapture section read in init(), or the startup error.
+func GRPCCapture() (*grpccapture.Config, error) {
+	if configErr != nil {
+		return nil, configErr
+	}
+	return loadedConfig.GRPCCapture, nil
 }
 
 // TagFilter returns the tagFilter section read in init(), or the startup error.
@@ -223,6 +234,11 @@ func (c *Config) Validate() error {
 	}
 	if c.TagFilter != nil {
 		if err := c.TagFilter.Validate(); err != nil {
+			return err
+		}
+	}
+	if c.GRPCCapture != nil {
+		if err := c.GRPCCapture.Validate(); err != nil {
 			return err
 		}
 	}

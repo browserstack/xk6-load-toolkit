@@ -52,6 +52,13 @@ func NewModule(load func() (*Config, error)) *RootModule { return &RootModule{lo
 
 // NewModuleInstance implements modules.Module.
 func (r *RootModule) NewModuleInstance(vu modules.VU) modules.Instance {
+	r.init()
+	return &moduleInstance{vu: vu, root: r}
+}
+
+// init builds the process's one limiter on first use. The JS module and the gRPC pacer
+// (grpc.go) share it, so HTTP requests and gRPC calls draw from one rate.
+func (r *RootModule) init() {
 	r.once.Do(func() {
 		cfg, err := r.load()
 		if err != nil {
@@ -63,7 +70,12 @@ func (r *RootModule) NewModuleInstance(vu modules.VU) modules.Instance {
 			r.traceTo = cfg.TraceFile
 		}
 	})
-	return &moduleInstance{vu: vu, root: r}
+}
+
+// shared returns the process's limiter (nil when the section is absent) or its error.
+func (r *RootModule) shared() (limiter, error) {
+	r.init()
+	return r.limiter, r.err
 }
 
 // Schedule bounds.

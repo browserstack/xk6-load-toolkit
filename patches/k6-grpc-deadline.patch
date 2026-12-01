@@ -1,0 +1,59 @@
+diff --git a/internal/js/modules/k6/grpc/client.go b/internal/js/modules/k6/grpc/client.go
+index 0d16e56..16dd603 100644
+--- a/internal/js/modules/k6/grpc/client.go
++++ b/internal/js/modules/k6/grpc/client.go
+@@ -227,7 +227,7 @@ func (c *Client) Connect(addr string, params sobek.Value) (bool, error) {
+ 		return false, fmt.Errorf("invalid grpc.connect() parameters: %w", err)
+ 	}
+ 
+-	opts := grpcext.DefaultOptions(c.vu.State)
++	opts := grpcext.DefaultOptions(c.vu.State, c.vu.Context)
+ 
+ 	var tcred credentials.TransportCredentials
+ 	if !p.IsPlaintext {
+diff --git a/internal/lib/netext/grpcext/conn.go b/internal/lib/netext/grpcext/conn.go
+index a266dc3..08fa6cc 100644
+--- a/internal/lib/netext/grpcext/conn.go
++++ b/internal/lib/netext/grpcext/conn.go
+@@ -80,7 +80,7 @@ type Conn struct {
+ 
+ // DefaultOptions generates an option set
+ // with common options for requests from a VU.
+-func DefaultOptions(getState func() *lib.State) []grpc.DialOption {
++func DefaultOptions(getState func() *lib.State, getVUCtx func() context.Context) []grpc.DialOption {
+ 	dialer := func(ctx context.Context, addr string) (net.Conn, error) {
+ 		return getState().Dialer.DialContext(ctx, "tcp", addr)
+ 	}
+@@ -89,7 +89,7 @@ func DefaultOptions(getState func() *lib.State) []grpc.DialOption {
+ 		grpc.WithBlock(),                  //nolint:staticcheck
+ 		grpc.FailOnNonTempDialError(true), //nolint:staticcheck
+ 		grpc.WithReturnConnectionError(),  //nolint:staticcheck
+-		grpc.WithStatsHandler(statsHandler{getState: getState}),
++		grpc.WithStatsHandler(statsHandler{getState: getState, getVUCtx: getVUCtx}),
+ 		grpc.WithContextDialer(dialer),
+ 	}
+ }
+@@ -240,6 +240,8 @@ func (c *Conn) Close() error {
+ 
+ type statsHandler struct {
+ 	getState func() *lib.State
++	// The VU context, used to decide whether a finished RPC may still be pushed.
++	getVUCtx func() context.Context
+ }
+ 
+ // TagConn implements the grpcstats.Handler interface
+@@ -284,7 +286,13 @@ func (h statsHandler) HandleRPC(ctx context.Context, stat grpcstats.RPCStats) {
+ 			stateRPC.tagsAndMeta.SetSystemTagOrMeta(metrics.TagStatus, strconv.Itoa(int(status.Code(s.Error))))
+ 		}
+ 
+-		metrics.PushIfNotDone(ctx, state.Samples, metrics.Sample{
++		// Push against the VU context, not the RPC context. A deadline cancels the RPC
++		// context, so PushIfNotDone(ctx, ...) silently dropped every DEADLINE_EXCEEDED sample.
++		pushCtx := ctx
++		if h.getVUCtx != nil {
++			pushCtx = h.getVUCtx()
++		}
++		metrics.PushIfNotDone(pushCtx, state.Samples, metrics.Sample{
+ 			TimeSeries: metrics.TimeSeries{
+ 				Metric: state.BuiltinMetrics.GRPCReqDuration,
+ 				Tags:   stateRPC.tagsAndMeta.Tags,

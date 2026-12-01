@@ -1,0 +1,195 @@
+diff --git a/internal/lib/netext/grpcext/conn.go b/internal/lib/netext/grpcext/conn.go
+index 7b7d904..88612b4 100644
+--- a/internal/lib/netext/grpcext/conn.go
++++ b/internal/lib/netext/grpcext/conn.go
+@@ -13,6 +13,7 @@ import (
+ 	"github.com/sirupsen/logrus"
+ 
+ 	"go.k6.io/k6/v2/lib"
++	"go.k6.io/k6/v2/lib/netext/grpccapture"
+ 	"go.k6.io/k6/v2/metrics"
+ 
+ 	protov1 "github.com/golang/protobuf/proto" //nolint:staticcheck,nolintlint // this is the old v1 version
+@@ -91,9 +92,56 @@ func DefaultOptions(getState func() *lib.State, getVUCtx func() context.Context)
+ 		grpc.WithReturnConnectionError(),  //nolint:staticcheck
+ 		grpc.WithStatsHandler(statsHandler{getState: getState, getVUCtx: getVUCtx}),
+ 		grpc.WithContextDialer(dialer),
++		// xk6-load-toolkit: pace each unary call and each stream open with a registered pacer.
++		grpc.WithChainUnaryInterceptor(paceUnary(statsHandler{getState: getState, getVUCtx: getVUCtx})),
++		grpc.WithChainStreamInterceptor(paceStream(statsHandler{getState: getState, getVUCtx: getVUCtx})),
+ 	}
+ }
+ 
++// paceUnary and paceStream wait on the registered grpccapture pacer before the call starts.
++// They are interceptors, not TagRPC, because grpc-go stamps the call's BeginTime before
++// TagRPC: a wait there would be counted in grpc_req_duration. A wait cut short by the call's
++// context fails the call before anything is sent, and is recorded as a failed call.
++func paceUnary(h statsHandler) grpc.UnaryClientInterceptor {
++	return func(
++		ctx context.Context, method string, req, reply any, cc *grpc.ClientConn,
++		invoker grpc.UnaryInvoker, opts ...grpc.CallOption,
++	) error {
++		if err := grpccapture.Pace(ctx); err != nil {
++			return h.recordPaceFailure(ctx, method, err)
++		}
++		return invoker(ctx, method, req, reply, cc, opts...)
++	}
++}
++
++func paceStream(h statsHandler) grpc.StreamClientInterceptor {
++	return func(
++		ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string,
++		streamer grpc.Streamer, opts ...grpc.CallOption,
++	) (grpc.ClientStream, error) {
++		if err := grpccapture.Pace(ctx); err != nil {
++			return nil, h.recordPaceFailure(ctx, method, err)
++		}
++		return streamer(ctx, desc, cc, method, opts...)
++	}
++}
++
++// recordPaceFailure reports a call whose context ended while the pacer held it as the failed
++// call it is: the stats handler gets the TagRPC and End a started call gets, so one
++// grpc_req_duration sample is pushed with the context's status (DEADLINE_EXCEEDED or CANCELLED)
++// and the capture observer records the call. The call never started, so its duration is 0: the
++// pacing wait is not call latency. It returns the call's error.
++func (h statsHandler) recordPaceFailure(ctx context.Context, method string, err error) error {
++	callErr := status.FromContextError(err).Err()
++	if h.getState() == nil {
++		return callErr
++	}
++	ctx = h.TagRPC(ctx, &grpcstats.RPCTagInfo{FullMethodName: method})
++	now := time.Now()
++	h.HandleRPC(ctx, &grpcstats.End{Client: true, BeginTime: now, EndTime: now, Error: callErr})
++	return callErr
++}
++
+ // Dial establish a gRPC connection.
+ func Dial(ctx context.Context, addr string, types *protoregistry.Types, options ...grpc.DialOption) (*Conn, error) {
+ 	conn, err := grpc.DialContext(ctx, addr, options...) //nolint:staticcheck
+@@ -255,8 +303,13 @@ func (statsHandler) HandleConn(context.Context, grpcstats.ConnStats) {
+ }
+ 
+ // TagRPC implements the grpcstats.Handler interface
+-func (statsHandler) TagRPC(ctx context.Context, _ *grpcstats.RPCTagInfo) context.Context {
+-	// noop
++func (h statsHandler) TagRPC(ctx context.Context, info *grpcstats.RPCTagInfo) context.Context {
++	// xk6-load-toolkit: hand the call to a registered capture observer, which may attach its own state.
++	if c := grpccapture.Get(); c != nil {
++		if state := h.getState(); state != nil {
++			return c.TagRPC(ctx, info, state.VUIDGlobal)
++		}
++	}
+ 	return ctx
+ }
+ 
+@@ -303,6 +356,20 @@ func (h statsHandler) HandleRPC(ctx context.Context, stat grpcstats.RPCStats) {
+ 		})
+ 	}
+ 
++	// xk6-load-toolkit: after the switch, so the End stat's tags already carry the status.
++	if c := grpccapture.Get(); c != nil {
++		tagsAndMeta := stateRPC.tagsAndMeta
++		c.HandleRPC(ctx, stat, grpccapture.Call{
++			VUID: state.VUIDGlobal,
++			Tags: func() map[string]string {
++				if tagsAndMeta == nil || tagsAndMeta.Tags == nil {
++					return map[string]string{}
++				}
++				return tagsAndMeta.Tags.Map()
++			},
++		})
++	}
++
+ 	// (rogchap) Re-using --http-debug flag as gRPC is technically still HTTP
+ 	if state.Options.HTTPDebug.String != "" {
+ 		logger := state.Logger.WithField("source", "http-debug")
+diff --git a/lib/netext/grpccapture/grpccapture.go b/lib/netext/grpccapture/grpccapture.go
+new file mode 100644
+index 0000000..7215070
+--- /dev/null
++++ b/lib/netext/grpccapture/grpccapture.go
+@@ -0,0 +1,83 @@
++// Package grpccapture lets an xk6 extension observe the client-side stats of every gRPC call a
++// VU makes. It is the hook github.com/browserstack/xk6-load-toolkit uses to capture gRPC
++// request/response samples; it is added by that repository's patch, not by upstream k6.
++//
++// k6 calls the registered Handler from its gRPC stats handler. With nothing registered the
++// cost is one atomic load per stat.
++//
++// It also carries the pacer seam: k6's gRPC client interceptors call Pace before each unary
++// call and each stream open, which is how the toolkit's throughput limiter paces gRPC.
++package grpccapture
++
++import (
++	"context"
++	"sync/atomic"
++
++	grpcstats "google.golang.org/grpc/stats"
++)
++
++// Call identifies the VU making a gRPC call and the call's metric tags.
++type Call struct {
++	// VUID is the VU's global id (exec.vu.idInTest in a script).
++	VUID uint64
++	// Tags returns the call's metric tags (name, method, service, scenario, ...). It is
++	// evaluated on demand, so a Handler that ignores a stat pays nothing for it.
++	Tags func() map[string]string
++}
++
++// Handler observes gRPC calls. Both methods run on the calling VU's goroutine.
++type Handler interface {
++	// TagRPC runs when a call starts; the context it returns is the one HandleRPC receives
++	// for every stat of that call.
++	TagRPC(ctx context.Context, info *grpcstats.RPCTagInfo, vuID uint64) context.Context
++	// HandleRPC receives each stat of the call: OutHeader, OutPayload, InHeader, InPayload,
++	// InTrailer and End.
++	HandleRPC(ctx context.Context, stat grpcstats.RPCStats, call Call)
++}
++
++type holder struct{ h Handler }
++
++var current atomic.Pointer[holder] //nolint:gochecknoglobals
++
++// Register installs h as the process's gRPC call observer; nil removes it.
++func Register(h Handler) {
++	if h == nil {
++		current.Store(nil)
++		return
++	}
++	current.Store(&holder{h: h})
++}
++
++// Get returns the registered Handler, or nil.
++func Get() Handler {
++	if p := current.Load(); p != nil {
++		return p.h
++	}
++	return nil
++}
++
++// Pacer blocks until a gRPC call may start, or returns an error when ctx ends first. It runs
++// on the calling goroutine, once per unary call and once per stream open, before the call's
++// stats begin.
++type Pacer func(ctx context.Context) error
++
++type pacerHolder struct{ p Pacer }
++
++var pacer atomic.Pointer[pacerHolder] //nolint:gochecknoglobals
++
++// RegisterPacer installs p as the process's gRPC pacer; nil removes it.
++func RegisterPacer(p Pacer) {
++	if p == nil {
++		pacer.Store(nil)
++		return
++	}
++	pacer.Store(&pacerHolder{p: p})
++}
++
++// Pace runs the registered Pacer; with none registered it returns nil at once.
++func Pace(ctx context.Context) error {
++	if h := pacer.Load(); h != nil {
++		return h.p(ctx)
++	}
++	return nil
++}

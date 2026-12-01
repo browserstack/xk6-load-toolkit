@@ -34,8 +34,20 @@ Read this file at that tag (or commit):
 
 | Component | Go module | Version | Commit | Licence | Source |
 |---|---|---|---|---|---|
-| k6 | `go.k6.io/k6/v2` | v2.2.0 | `00a9a1b7f552d6bb4337278b10ae25aac0f4e666` | AGPL-3.0 | <https://github.com/grafana/k6/tree/v2.2.0> |
+| k6 | `go.k6.io/k6/v2` | v2.2.0 | `00a9a1b7f552d6bb4337278b10ae25aac0f4e666` | AGPL-3.0 | <https://github.com/grafana/k6/tree/v2.2.0>, with the patches below |
 | xk6-load-toolkit | `github.com/browserstack/xk6-load-toolkit` | the image's `org.opencontainers.image.version` label | the `commit` in `build-info.json` (also the `org.opencontainers.image.revision` label) | AGPL-3.0 | <https://github.com/browserstack/xk6-load-toolkit/tree/<tag>> |
+
+### k6 patches (`k6Patches` in `extensions.json`)
+
+The binary links k6 with these patches applied, in this order, by `build.sh`
+(`git apply` on the pinned k6 source, then `xk6 build --replace`). Both files
+are in this repository, so the patched k6 source is the k6 commit above plus
+these files.
+
+| Patch | What it changes |
+|---|---|
+| [`patches/k6-grpc-deadline.patch`](patches/k6-grpc-deadline.patch) | Pushes a finished gRPC call's `grpc_req_duration` sample against the VU context instead of the call's own, so calls that end with `DEADLINE_EXCEEDED` are recorded (stock k6 drops them, because the deadline cancels the call's context). |
+| [`patches/k6-grpc-capture.patch`](patches/k6-grpc-capture.patch) | Adds the `lib/netext/grpccapture` package: a hook an extension can register to observe every gRPC call's stats (used by the `grpcCapture` capability) and a pacer called before each unary call and stream open (used by the throughput limiter). With nothing registered each call pays one atomic load. |
 
 ### Third-party extensions (15, pinned in `extensions.json`)
 
@@ -93,9 +105,10 @@ All in this repository at the same commit:
 
 | File | Role |
 |---|---|
-| [`extensions.json`](extensions.json) | The manifest: the k6 version and every extension with its pinned version. |
-| [`build.sh`](build.sh) | Turns the manifest into `xk6 build --k6-version … --with <module>@<version> …` and runs it with CGO off. |
-| [`scripts/release-gate.sh`](scripts/release-gate.sh) | Reads the binary's `go version -m` output and fails unless every pin above is linked at exactly its version. |
+| [`extensions.json`](extensions.json) | The manifest: the k6 version, the k6 patches and every extension with its pinned version. |
+| [`build.sh`](build.sh) | Applies the k6 patches to a copy of the pinned k6 source at `/tmp/xk6-load-toolkit/k6-<version>-patched`, turns the manifest into `xk6 build --k6-version … --with <module>@<version> … --replace go.k6.io/k6/v2=<that directory>` and runs it with CGO off. |
+| [`patches/`](patches) | The k6 patches listed above. |
+| [`scripts/release-gate.sh`](scripts/release-gate.sh) | Reads the binary's `go version -m` output and fails unless every pin above is linked at exactly its version, and k6 is replaced by exactly the patched copy. |
 | This file | The builder stage below, the toolchain pins and the component list. |
 
 ### Builder stage
@@ -153,6 +166,6 @@ RUN GOOS=linux GOARCH="$TARGETARCH" CGO_ENABLED=0 ./build.sh --output /out/k6 &&
 
 ## Keeping this file current
 
-A change to `extensions.json`, to the Go image or `go-version`, or to the xk6
-version must update this file in the same commit, so that this file at any
+A change to `extensions.json`, to a file in `patches/`, to the Go image or
+`go-version`, or to the xk6 version must update this file in the same commit, so that this file at any
 commit describes the binaries built from that commit.

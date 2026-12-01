@@ -26,13 +26,36 @@ jobs:
           cache: true
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      # The gRPC hooks exist only in the patched k6 (see patches/), so the unit
+      # tests build against stock k6 with -tags stock_k6; the patched-build job
+      # compiles the hooked code.
       - name: go vet
-        run: go vet ./...
+        run: go vet -tags stock_k6 ./...
       - name: go test
-        run: go test -race -count=1 ./...
+        run: go test -tags stock_k6 -race -count=1 ./...
       - name: Release gate tests
         run: bash scripts/release-gate_test.sh
       - name: SOURCE.md lists the pinned components
         run: bash scripts/check-source-md.sh
       - name: Release tag script tests
         run: bash scripts/tag-release_test.sh
+
+  patched-build:
+    # Builds the real binary (k6 patches applied, every extension linked) and
+    # runs the release gate on it, so a patch that no longer applies or hooked
+    # code that no longer compiles fails the PR.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: "1.26.11"
+          cache: true
+      - name: Install xk6
+        run: go install go.k6.io/xk6/cmd/xk6@v1.4.12
+      - name: Build k6 (linux/amd64)
+        run: GOOS=linux GOARCH=amd64 CGO_ENABLED=0 ./build.sh --output dist/k6
+      - name: Release gate
+        run: bash scripts/release-gate.sh --binary dist/k6 --arch amd64
