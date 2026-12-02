@@ -96,10 +96,9 @@ func newRecorder(cfg config) *recorder {
 }
 
 // openCaptureFile opens the pre-created capture file for appending. It never creates the file
-// and never follows a symlink: the logs directory is world-writable and sticky, and only the
-// root-created file is trusted.
+// and never follows a symlink: the caller creates the file, and only that file is trusted.
 func openCaptureFile(path string) (io.Writer, error) {
-	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0) //nolint:gosec // fixed runner path
+	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0) //nolint:gosec // path supplied by the caller
 }
 
 // full reports whether both caps are reached; a full recorder ignores every later call.
@@ -283,7 +282,7 @@ func (r *recorder) write(s sample) {
 		out, openErr := r.open(r.cfg.path)
 		if openErr != nil {
 			r.broken = true
-			// No path, no data: the reason only (k6's stderr reaches the customer log).
+			// No path, no data: the reason only (stderr may be shown to users).
 			fmt.Fprintf(os.Stderr, "[grpc-capture] capture file unavailable; gRPC capture off for this run\n")
 			return
 		}

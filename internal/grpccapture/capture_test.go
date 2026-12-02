@@ -161,7 +161,7 @@ func TestCapturesAnOKAndAnErrorCall(t *testing.T) {
 	if ok.Response.Message == nil || *ok.Response.Message != `{"ok":true}` || ok.Response.Error != nil {
 		t.Fatalf("response %+v", ok.Response)
 	}
-	// Metadata is written as received; k6ReqToClickhouse.js redacts it before publishing.
+	// Metadata is written as received; redact it before it leaves the machine.
 	if ok.Request.Metadata["tenant"] != "acme" || ok.Response.Headers["content-type"] != "application/grpc" ||
 		ok.Response.Trailers["grpc-status"] != "0" {
 		t.Fatalf("metadata %+v / %+v", ok.Request, ok.Response)
@@ -250,8 +250,8 @@ func TestExclusionDropsOnlyOKCalls(t *testing.T) {
 	}
 }
 
-// TC-026: k6 names a call "/pkg.Service/Method"; customers (and the JMeter path) write the
-// rule without the leading slash. Either spelling must match either side.
+// k6 names a call "/pkg.Service/Method"; rules are usually written without the leading
+// slash. Either spelling must match either side.
 func TestExcludeRuleMatchesWithOrWithoutLeadingSlash(t *testing.T) {
 	exact := func(p string) excludeRule { return excludeRule{pattern: p} }
 	re := func(p string) excludeRule { return excludeRule{pattern: p, regex: regexp.MustCompile(p)} }

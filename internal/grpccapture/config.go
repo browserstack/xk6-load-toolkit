@@ -38,7 +38,7 @@ type Config struct {
 	// TotalVUs is the number of VU ids (1..TotalVUs) capturing VUs are chosen from.
 	TotalVUs int `json:"totalVUs"`
 	// VUSeed seeds the shuffle that picks the capturing VUs; it is truncated to 32 bits, as
-	// JavaScript's `seed >>> 0` does, so a JS capturer with the same seed picks the same VUs.
+	// JavaScript's `seed >>> 0` does, so any implementation of this shuffle picks the same VUs.
 	VUSeed int64 `json:"vuSeed"`
 	// MaxCapturingVUs caps how many VUs capture (default 20).
 	MaxCapturingVUs int `json:"maxCapturingVUs"`
