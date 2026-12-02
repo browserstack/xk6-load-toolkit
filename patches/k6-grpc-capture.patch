@@ -1,16 +1,28 @@
 diff --git a/internal/lib/netext/grpcext/conn.go b/internal/lib/netext/grpcext/conn.go
-index 7b7d904..88612b4 100644
+index 7b7d904..1ff4f6a 100644
 --- a/internal/lib/netext/grpcext/conn.go
 +++ b/internal/lib/netext/grpcext/conn.go
-@@ -13,6 +13,7 @@ import (
+@@ -4,6 +4,7 @@ package grpcext
+ import (
+ 	"context"
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"net"
+ 	"strconv"
+@@ -12,7 +13,11 @@ import (
+ 
  	"github.com/sirupsen/logrus"
  
++	"go.k6.io/k6/v2/errext"
++	"go.k6.io/k6/v2/errext/exitcodes"
++	"go.k6.io/k6/v2/internal/execution"
  	"go.k6.io/k6/v2/lib"
 +	"go.k6.io/k6/v2/lib/netext/grpccapture"
  	"go.k6.io/k6/v2/metrics"
  
  	protov1 "github.com/golang/protobuf/proto" //nolint:staticcheck,nolintlint // this is the old v1 version
-@@ -91,9 +92,56 @@ func DefaultOptions(getState func() *lib.State, getVUCtx func() context.Context)
+@@ -91,9 +96,80 @@ func DefaultOptions(getState func() *lib.State, getVUCtx func() context.Context)
  		grpc.WithReturnConnectionError(),  //nolint:staticcheck
  		grpc.WithStatsHandler(statsHandler{getState: getState, getVUCtx: getVUCtx}),
  		grpc.WithContextDialer(dialer),
@@ -23,14 +35,15 @@ index 7b7d904..88612b4 100644
 +// paceUnary and paceStream wait on the registered grpccapture pacer before the call starts.
 +// They are interceptors, not TagRPC, because grpc-go stamps the call's BeginTime before
 +// TagRPC: a wait there would be counted in grpc_req_duration. A wait cut short by the call's
-+// context fails the call before anything is sent, and is recorded as a failed call.
++// context fails the call before anything is sent, and is recorded as a failed call. Any other
++// pacer error aborts the test run (see paceFailure).
 +func paceUnary(h statsHandler) grpc.UnaryClientInterceptor {
 +	return func(
 +		ctx context.Context, method string, req, reply any, cc *grpc.ClientConn,
 +		invoker grpc.UnaryInvoker, opts ...grpc.CallOption,
 +	) error {
 +		if err := grpccapture.Pace(ctx, method); err != nil {
-+			return h.recordPaceFailure(ctx, method, err)
++			return h.paceFailure(ctx, method, err)
 +		}
 +		return invoker(ctx, method, req, reply, cc, opts...)
 +	}
@@ -42,10 +55,33 @@ index 7b7d904..88612b4 100644
 +		streamer grpc.Streamer, opts ...grpc.CallOption,
 +	) (grpc.ClientStream, error) {
 +		if err := grpccapture.Pace(ctx, method); err != nil {
-+			return nil, h.recordPaceFailure(ctx, method, err)
++			return nil, h.paceFailure(ctx, method, err)
 +		}
 +		return streamer(ctx, desc, cc, method, opts...)
 +	}
++}
++
++// paceFailure turns a pacer error into the call's error. A context error (the run stopping, or
++// the call's deadline passing in the queue) is that call's own failure and is recorded as one.
++// Any other error means the pacer cannot pace at all, and it would fail every later call the
++// same way. k6 returns a failed unary call to the script as a response rather than an
++// exception, so a script that ignores the status would loop through failed calls at full
++// speed and exit 0. The run is aborted instead, through the same test-run context
++// execution.test.abort() cancels: k6 stops every VU and exits with code 104 (invalid
++// configuration) and this error. The call itself fails with FAILED_PRECONDITION and is not
++// recorded, as it never started.
++func (h statsHandler) paceFailure(ctx context.Context, method string, err error) error {
++	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
++		return h.recordPaceFailure(ctx, method, err)
++	}
++	abortErr := errext.WithAbortReasonIfNone(
++		errext.WithExitCodeIfNone(fmt.Errorf("test aborted: gRPC calls cannot be paced: %w", err), exitcodes.InvalidConfig),
++		errext.AbortedByScriptError,
++	)
++	if !execution.AbortTestRun(ctx, abortErr) && h.getVUCtx != nil {
++		execution.AbortTestRun(h.getVUCtx(), abortErr)
++	}
++	return status.Error(codes.FailedPrecondition, abortErr.Error())
 +}
 +
 +// recordPaceFailure reports a call whose context ended while the pacer held it as the failed
@@ -67,7 +103,7 @@ index 7b7d904..88612b4 100644
  // Dial establish a gRPC connection.
  func Dial(ctx context.Context, addr string, types *protoregistry.Types, options ...grpc.DialOption) (*Conn, error) {
  	conn, err := grpc.DialContext(ctx, addr, options...) //nolint:staticcheck
-@@ -255,8 +303,13 @@ func (statsHandler) HandleConn(context.Context, grpcstats.ConnStats) {
+@@ -255,8 +331,13 @@ func (statsHandler) HandleConn(context.Context, grpcstats.ConnStats) {
  }
  
  // TagRPC implements the grpcstats.Handler interface
@@ -83,7 +119,7 @@ index 7b7d904..88612b4 100644
  	return ctx
  }
  
-@@ -303,6 +356,20 @@ func (h statsHandler) HandleRPC(ctx context.Context, stat grpcstats.RPCStats) {
+@@ -303,6 +384,20 @@ func (h statsHandler) HandleRPC(ctx context.Context, stat grpcstats.RPCStats) {
  		})
  	}
  
@@ -104,12 +140,108 @@ index 7b7d904..88612b4 100644
  	// (rogchap) Re-using --http-debug flag as gRPC is technically still HTTP
  	if state.Options.HTTPDebug.String != "" {
  		logger := state.Logger.WithField("source", "http-debug")
+diff --git a/internal/lib/netext/grpcext/pace_test.go b/internal/lib/netext/grpcext/pace_test.go
+new file mode 100644
+index 0000000..3a1e87e
+--- /dev/null
++++ b/internal/lib/netext/grpcext/pace_test.go
+@@ -0,0 +1,90 @@
++package grpcext
++
++import (
++	"context"
++	"errors"
++	"io"
++	"testing"
++
++	"github.com/sirupsen/logrus"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++
++	"go.k6.io/k6/v2/errext"
++	"go.k6.io/k6/v2/errext/exitcodes"
++	"go.k6.io/k6/v2/internal/execution"
++	"go.k6.io/k6/v2/lib"
++	"go.k6.io/k6/v2/lib/netext/grpccapture"
++)
++
++func paceTestRun(t *testing.T, pacer grpccapture.Pacer) (context.Context, statsHandler) {
++	t.Helper()
++	grpccapture.RegisterPacer(pacer)
++	t.Cleanup(func() { grpccapture.RegisterPacer(nil) })
++	logger := logrus.New()
++	logger.SetOutput(io.Discard)
++	runCtx, _ := execution.NewTestRunContext(context.Background(), logger)
++	return runCtx, statsHandler{getState: func() *lib.State { return nil }}
++}
++
++func assertAbortedAsInvalidConfig(t *testing.T, runCtx context.Context, callErr error) {
++	t.Helper()
++	assert.Equal(t, codes.FailedPrecondition, status.Code(callErr))
++	assert.Contains(t, callErr.Error(), "bad section")
++	select {
++	case <-runCtx.Done():
++	default:
++		t.Fatal("the test run was not aborted")
++	}
++	reason := execution.GetCancelReasonIfTestAborted(runCtx)
++	require.Error(t, reason)
++	assert.Contains(t, reason.Error(), "bad section")
++	var withCode errext.HasExitCode
++	require.True(t, errors.As(reason, &withCode))
++	assert.Equal(t, exitcodes.InvalidConfig, withCode.ExitCode())
++}
++
++// A pacer that cannot pace aborts the run: the unary call fails without being sent. The tests
++// share the process-wide pacer, so none runs in parallel.
++func TestPaceUnaryAbortsTheRunOnAPacerError(t *testing.T) {
++	runCtx, h := paceTestRun(t, func(context.Context, string) error { return errors.New("bad section") })
++	invoked := false
++	err := paceUnary(h)(runCtx, "/sut.v1.LoadSut/Unary", nil, nil, nil,
++		func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
++			invoked = true
++			return nil
++		})
++	assert.False(t, invoked, "the call was sent")
++	assertAbortedAsInvalidConfig(t, runCtx, err)
++}
++
++func TestPaceStreamAbortsTheRunOnAPacerError(t *testing.T) {
++	runCtx, h := paceTestRun(t, func(context.Context, string) error { return errors.New("bad section") })
++	opened := false
++	cs, err := paceStream(h)(runCtx, &grpc.StreamDesc{}, nil, "/sut.v1.LoadSut/Stream",
++		func(context.Context, *grpc.StreamDesc, *grpc.ClientConn, string, ...grpc.CallOption) (grpc.ClientStream, error) {
++			opened = true
++			return nil, nil
++		})
++	assert.Nil(t, cs)
++	assert.False(t, opened, "the stream was opened")
++	assertAbortedAsInvalidConfig(t, runCtx, err)
++}
++
++// A wait cut short by the call's own context fails that call only.
++func TestPaceUnaryContextErrorFailsOnlyTheCall(t *testing.T) {
++	runCtx, h := paceTestRun(t, func(ctx context.Context, _ string) error { return ctx.Err() })
++	callCtx, cancel := context.WithCancel(runCtx)
++	cancel()
++	err := paceUnary(h)(callCtx, "/sut.v1.LoadSut/Unary", nil, nil, nil,
++		func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
++			t.Fatal("the call was sent")
++			return nil
++		})
++	assert.Equal(t, codes.Canceled, status.Code(err))
++	assert.NoError(t, runCtx.Err(), "a cancelled call aborted the run")
++	assert.NoError(t, execution.GetCancelReasonIfTestAborted(runCtx))
++}
 diff --git a/lib/netext/grpccapture/grpccapture.go b/lib/netext/grpccapture/grpccapture.go
 new file mode 100644
-index 0000000..7215070
+index 0000000..b906a53
 --- /dev/null
 +++ b/lib/netext/grpccapture/grpccapture.go
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,86 @@
 +// Package grpccapture lets an xk6 extension observe the client-side stats of every gRPC call a
 +// VU makes. It is the hook github.com/browserstack/xk6-load-toolkit uses to capture gRPC
 +// request/response samples; it is added by that repository's patch, not by upstream k6.
@@ -171,6 +303,9 @@ index 0000000..7215070
 +// Pacer blocks until a gRPC call may start, or returns an error when ctx ends first. It runs
 +// on the calling goroutine, once per unary call and once per stream open, before the call's
 +// stats begin; method is the call's full method name ("/package.Service/Method").
++//
++// An error wrapping context.Canceled or context.DeadlineExceeded fails that call only. Any
++// other error means the pacer cannot pace: k6 aborts the test run with it (exit code 104).
 +type Pacer func(ctx context.Context, method string) error
 +
 +type pacerHolder struct{ p Pacer }

@@ -47,7 +47,7 @@ these files.
 | Patch | What it changes |
 |---|---|
 | [`patches/k6-grpc-deadline.patch`](patches/k6-grpc-deadline.patch) | Pushes a finished gRPC call's `grpc_req_duration` sample against the VU context instead of the call's own, so calls that end with `DEADLINE_EXCEEDED` are recorded (stock k6 drops them, because the deadline cancels the call's context). |
-| [`patches/k6-grpc-capture.patch`](patches/k6-grpc-capture.patch) | Adds the `lib/netext/grpccapture` package: a hook an extension can register to observe every gRPC call's stats (used by the `grpcCapture` capability) and a pacer called with the method name before each unary call and stream open (used by the throughput limiter). With nothing registered each call pays one atomic load. |
+| [`patches/k6-grpc-capture.patch`](patches/k6-grpc-capture.patch) | Adds the `lib/netext/grpccapture` package: a hook an extension can register to observe every gRPC call's stats (used by the `grpcCapture` capability) and a pacer called with the method name before each unary call and stream open (used by the throughput limiter). A pacer error that is the call's context ending fails that call; any other pacer error aborts the test run through k6's test-run context (exit code 104). With nothing registered each call pays one atomic load. The patch carries its own test (`internal/lib/netext/grpcext/pace_test.go`). |
 
 ### Third-party extensions (15, pinned in `extensions.json`)
 

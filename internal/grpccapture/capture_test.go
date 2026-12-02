@@ -415,23 +415,38 @@ func TestFlattenMDKeepsTheSameEntriesEveryTime(t *testing.T) {
 
 func TestFlattenMDRedactsCredentials(t *testing.T) {
 	md := metadata.MD{}
-	for _, k := range []string{"authorization", "cookie", "set-cookie", "proxy-authorization",
-		"x-api-key", "x-auth-token", "client-secret", "x-session-id", "db-password"} {
+	secrets := []string{"authorization", "cookie", "set-cookie", "proxy-authorization",
+		"x-api-key", "x-auth-token", "client-secret", "x-session-id", "db-password",
+		"x-access-key", "access-key", "x-accesskey", "x-authorization", "x-auth", "auth",
+		"x-auth-user", "x_auth", "x-amz-credential", "client-credentials", "x-amz-signature",
+		"x-request-signature", "authorization-bin", "x-auth-bin", "token-bin", "x-private-key",
+		"X-Custom-Token"}
+	for _, k := range secrets {
 		md.Set(k, "s3cr3t")
 	}
-	md.Set("content-type", "application/grpc")
-	md.Set("x-request-id", "abc")
+	plain := map[string]string{
+		"content-type": "application/grpc", "x-request-id": "abc", ":authority": "api.example.com",
+		"x-author": "jane", "author": "jane", "x-authority-zone": "eu", "x-trace-bin": "AQID",
+		"user-agent": "k6", "grpc-timeout": "5S", "x-tenant": "acme",
+	}
+	for k, v := range plain {
+		md.Set(k, v)
+	}
 	out := flattenMD(md)
 	for k, v := range out {
 		if strings.Contains(v, "s3cr3t") {
 			t.Errorf("%s leaked its value", k)
 		}
 	}
-	if out["authorization"] != redacted || out["x-api-key"] != redacted {
-		t.Errorf("credentials not marked redacted: %v", out)
+	for _, k := range secrets {
+		if k = strings.ToLower(k); out[k] != redacted {
+			t.Errorf("%s = %q, want %q", k, out[k], redacted)
+		}
 	}
-	if out["content-type"] != "application/grpc" || out["x-request-id"] != "abc" {
-		t.Errorf("non-credential metadata changed: %v", out)
+	for k, v := range plain {
+		if out[k] != v {
+			t.Errorf("non-credential %s = %q, want %q unchanged", k, out[k], v)
+		}
 	}
 }
 

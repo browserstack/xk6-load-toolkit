@@ -3,6 +3,8 @@ package throughput
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -56,14 +58,51 @@ func TestGRPCPacerWithoutThroughputIsANoOp(t *testing.T) {
 	}
 }
 
-// A gRPC-only script never calls the JS module, so a bad section must fail each gRPC call
-// rather than let it through unpaced. Reflection stays free either way.
+// isContextErr is the patched interceptor's test: a context error fails only that call, any
+// other pacer error aborts the test run.
+func isContextErr(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// A gRPC-only script never calls the JS module, so a bad section must stop the run rather than
+// let calls through unpaced: the pacer returns the section error, which is not a context error,
+// so the interceptor aborts the test. Reflection stays free either way.
 func TestGRPCPacerFailsClosedOnAMisconfiguredSection(t *testing.T) {
 	r := rootWith(nil, errors.New("bad section"))
-	if err := r.GRPCPacer()(context.Background(), unaryMethod); err == nil || err.Error() != "bad section" {
+	err := r.GRPCPacer()(context.Background(), unaryMethod)
+	if err == nil || err.Error() != "bad section" {
 		t.Fatalf("pacer returned %v for a misconfigured section, want the section error", err)
 	}
+	if isContextErr(err) {
+		t.Fatalf("a section error %v reads as a context error; the interceptor would not abort the run", err)
+	}
 	if err := r.GRPCPacer()(context.Background(), "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo"); err != nil {
+		t.Fatalf("reflection returned %v, want nil", err)
+	}
+}
+
+// A schedule whose t0Ms is outside its window loads (only the clock makes it wrong), and the
+// first paced call reports it as a non-context error, so the run is aborted at that call.
+func TestGRPCPacerFailsClosedOnAStaleScheduleStart(t *testing.T) {
+	cfg := &Config{Schedule: &ScheduleConfig{
+		Stages:      `[{"fromRps":1,"toRps":1,"durationSec":60}]`,
+		DurationSec: "60",
+		PeakRps:     "1",
+		T0Ms:        strconv.FormatInt(time.Now().Add(-time.Hour).UnixMilli(), 10),
+	}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate rejected a schedule that is only stale: %v", err)
+	}
+	r := rootWith(cfg, nil)
+	pace := r.GRPCPacer()
+	err := pace(context.Background(), unaryMethod)
+	if err == nil || !strings.Contains(err.Error(), "t0Ms") || isContextErr(err) {
+		t.Fatalf("pacer returned %v for a stale t0Ms, want the t0Ms error (not a context error)", err)
+	}
+	if again := pace(context.Background(), unaryMethod); again == nil || again.Error() != err.Error() {
+		t.Fatalf("second call returned %v, want the same error %v", again, err)
+	}
+	if err := pace(context.Background(), "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo"); err != nil {
 		t.Fatalf("reflection returned %v, want nil", err)
 	}
 }
@@ -84,8 +123,8 @@ func TestGRPCPacerStopsWaitingWhenTheCallEnds(t *testing.T) {
 	go func() { done <- pace(ctx, unaryMethod) }()
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Fatal("expected the wait to end with the context, got a grant")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("wait ended with %v, want the context's DeadlineExceeded (only that call fails)", err)
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("pacer did not return after the call's context ended")

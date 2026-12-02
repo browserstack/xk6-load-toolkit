@@ -95,8 +95,8 @@ func limiterFromConfig(cfg *Config) (limiter, error) {
 	if cfg == nil {
 		return nil, nil
 	}
-	if cfg.Schedule != nil && cfg.PodRPS != 0 {
-		return nil, fmt.Errorf("throughput: schedule stages are set but podRps=%v is set too", cfg.PodRPS)
+	if err := cfg.Validate(); err != nil {
+		return nil, err
 	}
 	var (
 		l      limiter
@@ -134,50 +134,14 @@ func limiterFromConfig(cfg *Config) (limiter, error) {
 	return l, nil
 }
 
-// scheduleFromConfig parses and validates a schedule section.
+// scheduleFromConfig builds the limiter for a schedule section: parseSchedule's checks, then
+// the one that depends on the clock, that t0Ms is not more than maxT0Lead ahead and not past
+// the schedule's end. That check runs when the limiter is built, at the first VU or the first
+// gRPC call, so it can only fail the run from there.
 func scheduleFromConfig(sc *ScheduleConfig) (*ScheduleLimiter, error) {
-	raw := sc.Stages
-	if raw == "" {
-		return nil, errors.New("throughput: schedule requires stages")
-	}
-	if len(raw) > maxStagesBytes {
-		return nil, fmt.Errorf("throughput: schedule stages are %d bytes, max %d", len(raw), maxStagesBytes)
-	}
-	var segs []Segment
-	dec := json.NewDecoder(strings.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&segs); err != nil {
-		return nil, fmt.Errorf("throughput: schedule stages are not valid JSON segments: %v", err)
-	}
-	if len(segs) < 1 || len(segs) > maxSegments {
-		return nil, fmt.Errorf("throughput: schedule stages must have 1..%d segments, got %d", maxSegments, len(segs))
-	}
-	total, peak := 0, 0
-	for i, sg := range segs {
-		if sg.FromRps < 0 || sg.ToRps < 0 {
-			return nil, fmt.Errorf("throughput: schedule segment %d: rps must be >= 0", i+1)
-		}
-		if sg.DurationSec < 1 || sg.DurationSec > maxScheduleSec {
-			return nil, fmt.Errorf("throughput: schedule segment %d: durationSec must be 1..%d", i+1, maxScheduleSec)
-		}
-		if i > 0 && sg.FromRps != segs[i-1].ToRps {
-			return nil, fmt.Errorf("throughput: schedule segment %d is not continuous with segment %d", i+1, i)
-		}
-		total += sg.DurationSec
-		peak = max(peak, sg.FromRps, sg.ToRps)
-	}
-	if total > maxScheduleSec {
-		return nil, fmt.Errorf("throughput: schedule total %ds exceeds %ds", total, maxScheduleSec)
-	}
-	if want, err := strconv.Atoi(sc.DurationSec); err != nil || want != total {
-		return nil, fmt.Errorf("throughput: schedule durationSec=%q does not match the stages total %ds", sc.DurationSec, total)
-	}
-	if want, err := strconv.Atoi(sc.PeakRps); err != nil || want != peak {
-		return nil, fmt.Errorf("throughput: schedule peakRps=%q does not match the stages peak %d", sc.PeakRps, peak)
-	}
-	t0ms, err := strconv.ParseInt(sc.T0Ms, 10, 64)
+	segs, total, t0ms, err := parseSchedule(sc)
 	if err != nil {
-		return nil, fmt.Errorf("throughput: schedule t0Ms=%q is not epoch milliseconds", sc.T0Ms)
+		return nil, err
 	}
 	t0 := time.UnixMilli(t0ms)
 	if since := time.Since(t0); since > time.Duration(total)*time.Second || since < -maxT0Lead {
@@ -192,6 +156,58 @@ func scheduleFromConfig(sc *ScheduleConfig) (*ScheduleLimiter, error) {
 		l.warmup = time.Duration(sc.WarmupSec * float64(time.Second))
 	}
 	return l, nil
+}
+
+// parseSchedule checks everything in a schedule section that does not depend on the clock and
+// returns the segments, their total seconds and t0 in Unix ms. Config.Validate runs it when the
+// configuration is loaded, so these errors fail the run at startup.
+func parseSchedule(sc *ScheduleConfig) (segs []Segment, total int, t0ms int64, err error) {
+	raw := sc.Stages
+	if raw == "" {
+		return nil, 0, 0, errors.New("throughput: schedule requires stages")
+	}
+	if len(raw) > maxStagesBytes {
+		return nil, 0, 0, fmt.Errorf("throughput: schedule stages are %d bytes, max %d", len(raw), maxStagesBytes)
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&segs); err != nil {
+		return nil, 0, 0, fmt.Errorf("throughput: schedule stages are not valid JSON segments: %v", err)
+	}
+	if len(segs) < 1 || len(segs) > maxSegments {
+		return nil, 0, 0, fmt.Errorf("throughput: schedule stages must have 1..%d segments, got %d", maxSegments, len(segs))
+	}
+	peak := 0
+	for i, sg := range segs {
+		if sg.FromRps < 0 || sg.ToRps < 0 {
+			return nil, 0, 0, fmt.Errorf("throughput: schedule segment %d: rps must be >= 0", i+1)
+		}
+		if sg.DurationSec < 1 || sg.DurationSec > maxScheduleSec {
+			return nil, 0, 0, fmt.Errorf("throughput: schedule segment %d: durationSec must be 1..%d", i+1, maxScheduleSec)
+		}
+		if i > 0 && sg.FromRps != segs[i-1].ToRps {
+			return nil, 0, 0, fmt.Errorf("throughput: schedule segment %d is not continuous with segment %d", i+1, i)
+		}
+		total += sg.DurationSec
+		peak = max(peak, sg.FromRps, sg.ToRps)
+	}
+	if total > maxScheduleSec {
+		return nil, 0, 0, fmt.Errorf("throughput: schedule total %ds exceeds %ds", total, maxScheduleSec)
+	}
+	if peak < 1 {
+		return nil, 0, 0, fmt.Errorf("throughput: schedule peak must be >= 1, got %d", peak)
+	}
+	if want, err := strconv.Atoi(sc.DurationSec); err != nil || want != total {
+		return nil, 0, 0, fmt.Errorf("throughput: schedule durationSec=%q does not match the stages total %ds", sc.DurationSec, total)
+	}
+	if want, err := strconv.Atoi(sc.PeakRps); err != nil || want != peak {
+		return nil, 0, 0, fmt.Errorf("throughput: schedule peakRps=%q does not match the stages peak %d", sc.PeakRps, peak)
+	}
+	t0ms, err = strconv.ParseInt(sc.T0Ms, 10, 64)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("throughput: schedule t0Ms=%q is not epoch milliseconds", sc.T0Ms)
+	}
+	return segs, total, t0ms, nil
 }
 
 // traceHeader is "#t0 <unixNano>" for a schedule trace, so a replay can rebuild

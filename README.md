@@ -58,9 +58,15 @@ variable does not scrub the process's initial environment block (on Linux,
 
 The JS module exports `_enabled()`, `_rate()`, `_acquire()`, `_acquireN(n)`,
 `_acquireUpTo(n)`, `_scheduled()` and `_dumpTrace()`. One limiter is shared by
-every VU in the process. `_enabled()` throws on an invalid section, so a
-misconfigured run fails instead of running unthrottled; gRPC calls, which are
-paced without the JS module, each fail with the same error.
+every VU in the process. A section that is invalid whatever the time is (a bad
+`podRps`, malformed or inconsistent `stages`, a `t0Ms` that is not a number) is
+rejected when the configuration loads, like any invalid document: the
+`load-toolkit-sink` output then refuses to start, so k6 stops before any VU
+runs. Only a schedule whose `t0Ms` is outside its window, which depends on the
+clock, is found later, when the first VU or gRPC call builds the limiter. Either
+way, `_enabled()` throws, and the first paced gRPC call aborts the test run (k6
+exits with code 104 and the error), so a misconfigured run, with or without the
+sink, never runs unthrottled or loops through failed calls.
 
 `schedule` follows a piecewise-linear rate: for every t, grants in (t-1s, t]
 never exceed floor(W(t)), the integral of the rate over that second.
@@ -76,7 +82,8 @@ Setting `schedule` together with `podRps` is an error. `_acquireUpTo(n)` takes
 1..n grants at one instant and returns how many, so a batch can be sent in
 slices that each fit the ceiling.
 
-gRPC calls are paced too, with no script change: when the section is present,
+gRPC calls are paced too, with no script change: when the section is present
+(valid or not; with no `throughput` section gRPC calls are never paced or failed),
 the limiter is registered with the k6 gRPC hooks (see [k6 patches](#k6-patches)),
 and each unary call and each stream open takes one grant from the same limiter
 before it starts, so HTTP and gRPC share one rate. Messages inside a stream take
@@ -113,10 +120,15 @@ whatever way the script imports `k6/net/grpc`.
 One sample is kept per (scenario, call name, status code). Messages are
 protojson, cut at 64 KB; each metadata map is cut at 16 KB. A file that cannot
 be opened or written turns capture off for the run, with one line on stderr.
-Credential-bearing metadata values are replaced with `[REDACTED]`:
-`authorization`, `proxy-authorization`, `cookie`, `set-cookie`, and any key
-containing `token`, `secret`, `password`, `api-key`, `apikey` or `session`.
-Other metadata is written as received.
+Credential-bearing metadata values are replaced with `[REDACTED]`: any key
+containing `authorization`, `cookie`, `token`, `secret`, `password`, `passwd`,
+`credential`, `signature`, `api-key`, `apikey`, `access-key`, `accesskey`,
+`private-key`, `privatekey` or `session`, and any key with an `auth` segment
+(split on `-`, `_` and `.`, so `x-auth` matches but `:authority` and `author`
+do not). A binary key's `-bin` suffix is ignored, so `authorization-bin` is
+redacted too. Matching is case-insensitive. Other metadata is written as
+received, so a service's own credential header under another name is not
+redacted: treat the file as sensitive.
 
 ### `sink`
 

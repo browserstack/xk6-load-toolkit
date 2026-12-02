@@ -16,7 +16,10 @@
 //
 // The file is opened for appending without O_CREATE and with O_NOFOLLOW, so the capability
 // never creates a file or follows a link; the caller pre-creates it. Nothing is written to
-// stdout. Metadata is written as received: redact it before it leaves the machine.
+// stdout. Metadata values under credential-bearing keys (see sensitiveKey in capture.go) are
+// replaced with [REDACTED]; every other key is written as received. The list cannot know every
+// service's custom header names, so treat the file as sensitive and review it before it leaves
+// the machine.
 package grpccapture
 
 import (

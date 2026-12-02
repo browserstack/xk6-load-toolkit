@@ -23,9 +23,15 @@ import (
 // timeout is already running while it waits, which only matters when the backlog per process
 // exceeds the timeout.
 //
-// No limiter (section absent) is a no-op. A misconfigured section fails every call with the
-// configuration error: a gRPC-only script never calls the JS module, so its _enabled() check
-// cannot stop the run, and letting calls through would run them at no rate at all.
+// No limiter (section absent) is a no-op. A section that cannot build a limiter returns its
+// error, which is never a context error: a gRPC-only script never calls the JS module, so its
+// _enabled() check cannot stop the run, and letting calls through would run them at no rate at
+// all. The patched interceptor tells the two kinds apart. A context error fails only that call;
+// any other error aborts the whole test run (k6 exits with code 104 and the error), because k6
+// hands a failed unary call back to the script as a response, not an exception, and a script
+// that ignores the status would otherwise loop through failed calls and exit 0. Every
+// clock-independent mistake in the section is already rejected at startup (Config.Validate); the
+// one this reaches in practice is a t0Ms outside the schedule window when the first call is made.
 func (r *RootModule) GRPCPacer() func(ctx context.Context, method string) error {
 	return func(ctx context.Context, method string) error {
 		if isReflectionMethod(method) {

@@ -33,13 +33,14 @@ func init() {
 	registerGRPCHooks(thr)
 }
 
-// registerGRPCHooks connects the gRPC capabilities to the k6 gRPC hooks: the pacer when a
-// throughput section is present or could not be read (a bad section must fail gRPC calls, not
-// leave them unpaced; with no section each gRPC call pays nothing but one atomic load),
-// and the capture only when a grpcCapture section is present. Without the hooks (a build without -tags k6patched
-// build) both are no-ops.
+// registerGRPCHooks connects the gRPC capabilities to the k6 gRPC hooks: the pacer when the
+// document has a throughput section, valid or not (a bad section must stop the run, not leave
+// gRPC calls unpaced), and the capture only when a grpcCapture section is present. With no
+// throughput section the pacer is not registered, so a bad section elsewhere never fails a gRPC
+// call (the sink output fails the run at startup for that) and each call pays one atomic load.
+// Without the hooks (a build without -tags k6patched) both are no-ops.
 func registerGRPCHooks(thr *throughput.RootModule) {
-	if cfg, err := config.Throughput(); err != nil || cfg != nil {
+	if config.ThroughputPresent() {
 		thr.RegisterGRPCPacer()
 	}
 	if cfg, err := config.GRPCCapture(); err == nil {

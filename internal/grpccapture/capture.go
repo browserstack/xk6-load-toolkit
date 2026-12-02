@@ -329,23 +329,32 @@ func rowName(tags map[string]string, fullMethod string) string {
 // redacted replaces the value of a credential-bearing metadata key in the capture file.
 const redacted = "[REDACTED]"
 
-// sensitiveExact and sensitiveParts name metadata keys whose values are credentials.
-// gRPC metadata keys are lowercase.
+// sensitiveParts and sensitiveSegments name metadata keys whose values are credentials. A key
+// matches when it contains a part anywhere, or has a segment (split on '-', '_' and '.') equal
+// to a segment entry. "auth" is a segment, not a part, so x-auth and x-auth-token match while
+// :authority and author do not. gRPC metadata keys are lowercase; a binary key's "-bin" suffix
+// is ignored, so authorization-bin matches like authorization.
 var (
-	sensitiveExact = map[string]struct{}{
-		"authorization": {}, "proxy-authorization": {}, "cookie": {}, "set-cookie": {},
+	sensitiveParts = [...]string{
+		"authorization", "cookie", "token", "secret", "password", "passwd", "credential",
+		"signature", "api-key", "apikey", "access-key", "accesskey", "private-key", "privatekey",
+		"session",
 	}
-	sensitiveParts = [...]string{"token", "secret", "password", "api-key", "apikey", "session"}
+	sensitiveSegments = [...]string{"auth"}
 )
 
 func sensitiveKey(k string) bool {
-	k = strings.ToLower(k)
-	if _, ok := sensitiveExact[k]; ok {
-		return true
-	}
+	k = strings.TrimSuffix(strings.ToLower(k), "-bin")
 	for _, p := range sensitiveParts {
 		if strings.Contains(k, p) {
 			return true
+		}
+	}
+	for _, seg := range strings.FieldsFunc(k, func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
+		for _, s := range sensitiveSegments {
+			if seg == s {
+				return true
+			}
 		}
 	}
 	return false
