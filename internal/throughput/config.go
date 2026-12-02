@@ -18,9 +18,10 @@ type Config struct {
 }
 
 // ScheduleConfig selects the time-varying limiter instead of podRps. Stages,
-// DurationSec, PeakRps and T0Ms are carried as the producer received them and
-// are checked when the limiter is built (module.go), so a bad value fails the
-// run through the module rather than a guessed default.
+// DurationSec, PeakRps and T0Ms are carried as the producer received them.
+// Validate checks everything about them that does not depend on the clock, so a
+// bad value fails the run at startup; whether t0Ms is still inside the schedule
+// is checked when the limiter is built (module.go).
 type ScheduleConfig struct {
 	// Stages is a JSON array of {fromRps, toRps, durationSec} segments.
 	Stages string `json:"stages"`
@@ -33,13 +34,21 @@ type ScheduleConfig struct {
 	WarmupSec float64 `json:"warmupSec"`
 }
 
-// Validate checks the section as part of the configuration document.
+// Validate checks the section as part of the configuration document: everything
+// except the clock-dependent t0Ms window, which only the limiter can check.
 func (t *Config) Validate() error {
-	if t.Schedule == nil && (math.IsNaN(t.PodRPS) || math.IsInf(t.PodRPS, 0) || t.PodRPS < 1) {
-		return fmt.Errorf("throughput.podRps: must be a number >= 1, got %v", t.PodRPS)
-	}
 	if t.TraceCap < 0 {
 		return errors.New("throughput.traceCap: must not be negative")
 	}
-	return nil
+	if t.Schedule == nil {
+		if math.IsNaN(t.PodRPS) || math.IsInf(t.PodRPS, 0) || t.PodRPS < 1 {
+			return fmt.Errorf("throughput.podRps: must be a number >= 1, got %v", t.PodRPS)
+		}
+		return nil
+	}
+	if t.PodRPS != 0 {
+		return fmt.Errorf("throughput: schedule stages are set but podRps=%v is set too", t.PodRPS)
+	}
+	_, _, _, err := parseSchedule(t.Schedule)
+	return err
 }
