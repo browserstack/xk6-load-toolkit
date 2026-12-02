@@ -95,10 +95,25 @@ func newRecorder(cfg config) *recorder {
 	}
 }
 
-// openCaptureFile opens the pre-created capture file for appending. It never creates the file
-// and never follows a symlink: the caller creates the file, and only that file is trusted.
+// openCaptureFile opens the pre-created capture file for appending. It never creates the file,
+// never follows a symlink, and refuses anything but a regular file (a FIFO or device would
+// block or swallow writes): the caller creates the file, and only that file is trusted.
+// O_NONBLOCK keeps the open itself from blocking on a FIFO before the mode check runs.
 func openCaptureFile(path string) (io.Writer, error) {
-	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0) //nolint:gosec // path supplied by the caller
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // path supplied by the caller
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("grpccapture: %s is not a regular file", path)
+	}
+	return f, nil
 }
 
 // full reports whether both caps are reached; a full recorder ignores every later call.
@@ -311,6 +326,31 @@ func rowName(tags map[string]string, fullMethod string) string {
 	return fullMethod
 }
 
+// redacted replaces the value of a credential-bearing metadata key in the capture file.
+const redacted = "[REDACTED]"
+
+// sensitiveExact and sensitiveParts name metadata keys whose values are credentials.
+// gRPC metadata keys are lowercase.
+var (
+	sensitiveExact = map[string]struct{}{
+		"authorization": {}, "proxy-authorization": {}, "cookie": {}, "set-cookie": {},
+	}
+	sensitiveParts = [...]string{"token", "secret", "password", "api-key", "apikey", "session"}
+)
+
+func sensitiveKey(k string) bool {
+	k = strings.ToLower(k)
+	if _, ok := sensitiveExact[k]; ok {
+		return true
+	}
+	for _, p := range sensitiveParts {
+		if strings.Contains(k, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // flattenMD renders metadata as name -> comma-joined values, capped at metadataLimit in total.
 // Keys are walked in sorted order so the same metadata always keeps the same entries at the cap.
 func flattenMD(md metadata.MD) map[string]string {
@@ -323,6 +363,9 @@ func flattenMD(md metadata.MD) map[string]string {
 	size := 0
 	for _, k := range keys {
 		v := strings.Join(md[k], ", ")
+		if sensitiveKey(k) {
+			v = redacted
+		}
 		size += len(k) + len(v)
 		if size > metadataLimit {
 			break

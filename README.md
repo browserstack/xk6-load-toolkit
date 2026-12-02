@@ -59,7 +59,8 @@ variable does not scrub the process's initial environment block (on Linux,
 The JS module exports `_enabled()`, `_rate()`, `_acquire()`, `_acquireN(n)`,
 `_acquireUpTo(n)`, `_scheduled()` and `_dumpTrace()`. One limiter is shared by
 every VU in the process. `_enabled()` throws on an invalid section, so a
-misconfigured run fails instead of running unthrottled.
+misconfigured run fails instead of running unthrottled; gRPC calls, which are
+paced without the JS module, each fail with the same error.
 
 `schedule` follows a piecewise-linear rate: for every t, grants in (t-1s, t]
 never exceed floor(W(t)), the integral of the rate over that second.
@@ -112,7 +113,10 @@ whatever way the script imports `k6/net/grpc`.
 One sample is kept per (scenario, call name, status code). Messages are
 protojson, cut at 64 KB; each metadata map is cut at 16 KB. A file that cannot
 be opened or written turns capture off for the run, with one line on stderr.
-Metadata is written as received: redact it before it leaves the machine.
+Credential-bearing metadata values are replaced with `[REDACTED]`:
+`authorization`, `proxy-authorization`, `cookie`, `set-cookie`, and any key
+containing `token`, `secret`, `password`, `api-key`, `apikey` or `session`.
+Other metadata is written as received.
 
 ### `sink`
 

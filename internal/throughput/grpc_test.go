@@ -56,15 +56,15 @@ func TestGRPCPacerWithoutThroughputIsANoOp(t *testing.T) {
 	}
 }
 
-// A bad configuration fails the run through the JS module's _enabled(); the pacer must not
-// turn it into a per-call gRPC error as well.
-func TestGRPCPacerIgnoresAMisconfiguredSection(t *testing.T) {
+// A gRPC-only script never calls the JS module, so a bad section must fail each gRPC call
+// rather than let it through unpaced. Reflection stays free either way.
+func TestGRPCPacerFailsClosedOnAMisconfiguredSection(t *testing.T) {
 	r := rootWith(nil, errors.New("bad section"))
-	if _, err := r.shared(); err == nil {
-		t.Fatal("shared() hid the load error")
+	if err := r.GRPCPacer()(context.Background(), unaryMethod); err == nil || err.Error() != "bad section" {
+		t.Fatalf("pacer returned %v for a misconfigured section, want the section error", err)
 	}
-	if err := r.GRPCPacer()(context.Background(), unaryMethod); err != nil {
-		t.Fatalf("pacer returned %v for a misconfigured section, want nil", err)
+	if err := r.GRPCPacer()(context.Background(), "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo"); err != nil {
+		t.Fatalf("reflection returned %v, want nil", err)
 	}
 }
 

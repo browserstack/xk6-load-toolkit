@@ -59,3 +59,11 @@ jobs:
         run: GOOS=linux GOARCH=amd64 CGO_ENABLED=0 ./build.sh --output dist/k6
       - name: Release gate
         run: bash scripts/release-gate.sh --binary dist/k6 --arch amd64
+      # The hooked code (-tags k6patched) only compiles against the patched k6 that
+      # build.sh left at its fixed path; test it there too, so the pacer and capture
+      # hooks are exercised and not only linked. go.mod is edited in the runner only.
+      - name: go test (patched k6)
+        run: |
+          k6v="$(jq -r .k6Version extensions.json)"
+          go mod edit -replace "go.k6.io/k6/v2=/tmp/xk6-load-toolkit/k6-${k6v}-patched"
+          go test -race -count=1 -tags k6patched ./...

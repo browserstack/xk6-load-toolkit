@@ -23,15 +23,19 @@ import (
 // timeout is already running while it waits, which only matters when the backlog per process
 // exceeds the timeout.
 //
-// No limiter (section absent) or a misconfigured one is a no-op here: the JS module's
-// _enabled() throws on a bad configuration, which fails the run before any gRPC call is made.
+// No limiter (section absent) is a no-op. A misconfigured section fails every call with the
+// configuration error: a gRPC-only script never calls the JS module, so its _enabled() check
+// cannot stop the run, and letting calls through would run them at no rate at all.
 func (r *RootModule) GRPCPacer() func(ctx context.Context, method string) error {
 	return func(ctx context.Context, method string) error {
 		if isReflectionMethod(method) {
 			return nil
 		}
 		l, err := r.shared()
-		if err != nil || l == nil {
+		if err != nil {
+			return err
+		}
+		if l == nil {
 			return nil
 		}
 		return l.Acquire(ctx)

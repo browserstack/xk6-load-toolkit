@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -409,5 +410,40 @@ func TestFlattenMDKeepsTheSameEntriesEveryTime(t *testing.T) {
 	}
 	if _, ok := first["k"]; !ok {
 		t.Fatalf("the smallest key in sort order must be kept: %v", first)
+	}
+}
+
+func TestFlattenMDRedactsCredentials(t *testing.T) {
+	md := metadata.MD{}
+	for _, k := range []string{"authorization", "cookie", "set-cookie", "proxy-authorization",
+		"x-api-key", "x-auth-token", "client-secret", "x-session-id", "db-password"} {
+		md.Set(k, "s3cr3t")
+	}
+	md.Set("content-type", "application/grpc")
+	md.Set("x-request-id", "abc")
+	out := flattenMD(md)
+	for k, v := range out {
+		if strings.Contains(v, "s3cr3t") {
+			t.Errorf("%s leaked its value", k)
+		}
+	}
+	if out["authorization"] != redacted || out["x-api-key"] != redacted {
+		t.Errorf("credentials not marked redacted: %v", out)
+	}
+	if out["content-type"] != "application/grpc" || out["x-request-id"] != "abc" {
+		t.Errorf("non-credential metadata changed: %v", out)
+	}
+}
+
+func TestOpenCaptureFileRefusesNonRegularFiles(t *testing.T) {
+	if _, err := openCaptureFile(t.TempDir()); err == nil {
+		t.Fatal("opened a directory as the capture file")
+	}
+	fifo := filepath.Join(t.TempDir(), "fifo.jsonl")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	if _, err := openCaptureFile(fifo); err == nil {
+		t.Fatal("opened a FIFO as the capture file")
 	}
 }
