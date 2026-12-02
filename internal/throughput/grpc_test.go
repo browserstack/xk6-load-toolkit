@@ -22,8 +22,8 @@ func TestGRPCPacerSharesTheModuleLimiter(t *testing.T) {
 	l.EnableTrace()
 
 	pace := r.GRPCPacer()
-	for i := 0; i < 3; i++ { // e.g. two unary calls and one stream open
-		if err := pace(context.Background()); err != nil {
+	for _, m := range []string{unaryMethod, unaryMethod, "/sut.v1.LoadSut/Stream"} { // two unary calls, one stream open
+		if err := pace(context.Background(), m); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -47,7 +47,7 @@ func TestGRPCPacerWithoutThroughputIsANoOp(t *testing.T) {
 	pace := rootWith(nil, nil).GRPCPacer()
 	start := time.Now()
 	for i := 0; i < 100; i++ {
-		if err := pace(context.Background()); err != nil {
+		if err := pace(context.Background(), unaryMethod); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -63,7 +63,7 @@ func TestGRPCPacerIgnoresAMisconfiguredSection(t *testing.T) {
 	if _, err := r.shared(); err == nil {
 		t.Fatal("shared() hid the load error")
 	}
-	if err := r.GRPCPacer()(context.Background()); err != nil {
+	if err := r.GRPCPacer()(context.Background(), unaryMethod); err != nil {
 		t.Fatalf("pacer returned %v for a misconfigured section, want nil", err)
 	}
 }
@@ -75,13 +75,13 @@ func TestGRPCPacerStopsWaitingWhenTheCallEnds(t *testing.T) {
 	l, _ := r.shared()
 	l.EnableTrace()
 	pace := r.GRPCPacer()
-	if err := pace(context.Background()); err != nil { // fills the window
+	if err := pace(context.Background(), unaryMethod); err != nil { // fills the window
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- pace(ctx) }()
+	go func() { done <- pace(ctx, unaryMethod) }()
 	select {
 	case err := <-done:
 		if err == nil {
@@ -92,5 +92,150 @@ func TestGRPCPacerStopsWaitingWhenTheCallEnds(t *testing.T) {
 	}
 	if got := len(l.Trace()); got != 1 {
 		t.Fatalf("ledger has %d grants after a cancelled wait, want 1", got)
+	}
+}
+
+const unaryMethod = "/sut.v1.LoadSut/Unary"
+
+// The server-reflection stream connect({ reflect: true }) opens is connection setup: it takes no
+// grant, in either reflection version, while every other method does.
+func TestGRPCPacerDoesNotChargeReflection(t *testing.T) {
+	r := rootWith(&Config{PodRPS: 50}, nil)
+	l, _ := r.shared()
+	l.EnableTrace()
+	pace := r.GRPCPacer()
+	for _, m := range []string{
+		"/grpc.reflection.v1.ServerReflection/ServerReflectionInfo",
+		"/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo",
+	} {
+		if err := pace(context.Background(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(l.Trace()); got != 0 {
+		t.Fatalf("reflection took %d grants, want 0", got)
+	}
+	// A user service whose name merely contains "reflection" is a call like any other.
+	for _, m := range []string{unaryMethod, "/acme.reflection.v1.Mirror/Get", "/grpc.reflection.v1.ServerReflectionX/Info"} {
+		if err := pace(context.Background(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(l.Trace()); got != 3 {
+		t.Fatalf("3 non-reflection calls took %d grants, want 3", got)
+	}
+}
+
+// errWouldWait stands in for the limiter's sleep in the simulation below, so a refused pace
+// returns at once and the VU retries on the next tick of the shared fake clock.
+var errWouldWait = errors.New("would wait")
+
+// simulateGRPCOnlyRamp runs a gRPC-only script against a schedule on a fake 1ms clock: 80 VUs
+// ramped in over 5s (the runner's ramping-vus shape), each iteration connect({ reflect: true }),
+// two unary calls of 100ms, then sleep(1). It returns the unary calls started in each segment.
+func simulateGRPCOnlyRamp(t *testing.T, segs []Segment, pace func(context.Context, string) error, clk *fakeClock) []int {
+	t.Helper()
+	const (
+		vus      = 80
+		rampVUs  = 5 * time.Second
+		callTime = 100 * time.Millisecond
+		thinking = time.Second
+	)
+	type op struct {
+		method string        // paced before the step; empty for none
+		hold   time.Duration // then the VU is busy this long
+	}
+	iteration := []op{
+		{"/grpc.reflection.v1.ServerReflection/ServerReflectionInfo", 0},
+		{unaryMethod, callTime},
+		{unaryMethod, callTime},
+		{"", thinking},
+	}
+	type vu struct {
+		ready time.Time
+		next  int
+	}
+	pool := make([]vu, vus)
+	for i := range pool {
+		pool[i].ready = testT0.Add(rampVUs * time.Duration(i) / vus)
+	}
+	s := newSchedule(segs)
+	calls := make([]int, len(segs))
+	end := testT0.Add(time.Duration(s.totalNs))
+	for tick := 0; ; tick++ {
+		if clk.t = testT0.Add(time.Duration(tick) * time.Millisecond); !clk.t.Before(end) {
+			break
+		}
+		for k := range pool { // rotate who asks first, as the limiter's turn token would
+			v := &pool[(k+tick)%vus]
+			for !v.ready.After(clk.t) {
+				o := iteration[v.next]
+				if o.method != "" {
+					if err := pace(context.Background(), o.method); err != nil {
+						if !errors.Is(err, errWouldWait) {
+							t.Fatal(err)
+						}
+						break
+					}
+					if o.method == unaryMethod {
+						calls[s.seg(clk.t.Sub(testT0).Nanoseconds())]++
+					}
+				}
+				v.ready = clk.t.Add(o.hold)
+				v.next = (v.next + 1) % len(iteration)
+			}
+		}
+	}
+	return calls
+}
+
+// A gRPC-only throughput ramp 0->50 (10s), hold 50 (10s), 50->80 (10s), hold 80 (10s),
+// 80->0 (10s), with a script that connects with reflection every iteration, was measured at
+// 33.4 and 51.3 calls/s on the holds — 2/3 of the target, because the reflection stream took
+// a grant per iteration. The calls a gRPC-only script makes must track each stage
+// the way a greedy (unlimited-VU) driver of the same limiter does.
+func TestGRPCOnlyRampTracksEveryStage(t *testing.T) {
+	segs := []Segment{{0, 50, 10}, {50, 50, 10}, {50, 80, 10}, {80, 80, 10}, {80, 0, 10}}
+	newSim := func() (*ScheduleLimiter, *fakeClock) {
+		clk := &fakeClock{}
+		l := newTestScheduleLimiter(t, segs, clk)
+		l.sleep = func(context.Context, time.Duration) error { return errWouldWait }
+		return l, clk
+	}
+
+	// What the limiter itself lets through per stage: a greedy driver on the same schedule.
+	gl, gclk := newSim()
+	ceiling := make([]int, len(segs))
+	for _, g := range greedy(gl, gclk, func() time.Duration { return time.Millisecond }, func() int { return 1 }) {
+		if k := gl.sched.seg(g.Sub(testT0).Nanoseconds()); k >= 0 {
+			ceiling[k]++
+		}
+	}
+
+	l, clk := newSim()
+	r := &RootModule{}
+	r.once.Do(func() {})
+	r.limiter = l
+	calls := simulateGRPCOnlyRamp(t, segs, r.GRPCPacer(), clk)
+
+	// The pre-fix pacer, which charged reflection like a call: the shortfall the run measured.
+	ol, oclk := newSim()
+	charged := simulateGRPCOnlyRamp(t, segs, func(ctx context.Context, _ string) error { return ol.Acquire(ctx) }, oclk)
+
+	for k, sg := range segs {
+		budget := l.sched.integral(l.sched.bNs[k], l.sched.bNs[k+1])
+		ratio := float64(calls[k]) / float64(ceiling[k])
+		t.Logf("stage %d %d->%d: budget %.0f, limiter ceiling %d, gRPC calls %d (%.3f), with reflection charged %d (%.3f)",
+			k+1, sg.FromRps, sg.ToRps, budget, ceiling[k], calls[k], ratio, charged[k], float64(charged[k])/float64(ceiling[k]))
+		if ratio < 0.95 || calls[k] > ceiling[k] {
+			t.Errorf("stage %d: %d gRPC calls against a ceiling of %d (ratio %.3f), want within [0.95, 1]", k+1, calls[k], ceiling[k], ratio)
+		}
+		if sg.FromRps == sg.ToRps && float64(calls[k]) < 0.95*budget {
+			t.Errorf("hold stage %d: %d gRPC calls against a budget of %.0f", k+1, calls[k], budget)
+		}
+	}
+	// The control reproduces the run: holds at about 2/3 of the target.
+	if hold := float64(charged[3]) / 800; hold < 0.6 || hold > 0.72 {
+		t.Errorf("control: charging reflection delivered %.3f of the 80 rps hold, want about 2/3", hold)
 	}
 }

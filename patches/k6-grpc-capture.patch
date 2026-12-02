@@ -29,7 +29,7 @@ index 7b7d904..88612b4 100644
 +		ctx context.Context, method string, req, reply any, cc *grpc.ClientConn,
 +		invoker grpc.UnaryInvoker, opts ...grpc.CallOption,
 +	) error {
-+		if err := grpccapture.Pace(ctx); err != nil {
++		if err := grpccapture.Pace(ctx, method); err != nil {
 +			return h.recordPaceFailure(ctx, method, err)
 +		}
 +		return invoker(ctx, method, req, reply, cc, opts...)
@@ -41,7 +41,7 @@ index 7b7d904..88612b4 100644
 +		ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string,
 +		streamer grpc.Streamer, opts ...grpc.CallOption,
 +	) (grpc.ClientStream, error) {
-+		if err := grpccapture.Pace(ctx); err != nil {
++		if err := grpccapture.Pace(ctx, method); err != nil {
 +			return nil, h.recordPaceFailure(ctx, method, err)
 +		}
 +		return streamer(ctx, desc, cc, method, opts...)
@@ -170,8 +170,8 @@ index 0000000..7215070
 +
 +// Pacer blocks until a gRPC call may start, or returns an error when ctx ends first. It runs
 +// on the calling goroutine, once per unary call and once per stream open, before the call's
-+// stats begin.
-+type Pacer func(ctx context.Context) error
++// stats begin; method is the call's full method name ("/package.Service/Method").
++type Pacer func(ctx context.Context, method string) error
 +
 +type pacerHolder struct{ p Pacer }
 +
@@ -187,9 +187,9 @@ index 0000000..7215070
 +}
 +
 +// Pace runs the registered Pacer; with none registered it returns nil at once.
-+func Pace(ctx context.Context) error {
++func Pace(ctx context.Context, method string) error {
 +	if h := pacer.Load(); h != nil {
-+		return h.p(ctx)
++		return h.p(ctx, method)
 +	}
 +	return nil
 +}

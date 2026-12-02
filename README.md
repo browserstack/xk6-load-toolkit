@@ -79,7 +79,8 @@ gRPC calls are paced too, with no script change: when the section is present,
 the limiter is registered with the k6 gRPC hooks (see [k6 patches](#k6-patches)),
 and each unary call and each stream open takes one grant from the same limiter
 before it starts, so HTTP and gRPC share one rate. Messages inside a stream take
-nothing. The wait runs on the call's own context, so a call whose deadline passes
+nothing, and neither does the server-reflection stream `connect({ reflect: true })`
+opens: it is connection setup, not a call, and the sink writes no row for it. The wait runs on the call's own context, so a call whose deadline passes
 while it waits fails with `DEADLINE_EXCEEDED` and is recorded as a failed call.
 
 ### `tagFilter`
@@ -370,7 +371,7 @@ the patched copy. Bumping `k6Version` means re-checking every patch.
 | Patch | Why |
 |---|---|
 | `k6-grpc-deadline.patch` | stock k6 drops the `grpc_req_duration` sample of a call that ends with `DEADLINE_EXCEEDED` (the deadline cancels the context the sample is pushed with); the patch pushes it against the VU context, so timed-out calls are counted |
-| `k6-grpc-capture.patch` | adds `lib/netext/grpccapture`: a hook an extension registers to observe every gRPC call's stats (used by `grpcCapture`) and a pacer called before each unary call and stream open (used by `throughput`) |
+| `k6-grpc-capture.patch` | adds `lib/netext/grpccapture`: a hook an extension registers to observe every gRPC call's stats (used by `grpcCapture`) and a pacer called with the method name before each unary call and stream open (used by `throughput`) |
 
 The hooks live in k6's gRPC client rather than in a JavaScript wrapper around
 `k6/net/grpc`, because a wrapper only sees calls made through the module's
