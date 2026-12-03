@@ -13,20 +13,24 @@ Every version pin below lives in this repository (`extensions.json`, this file,
 was built from** is the source listing for that binary.
 
 Every commit on `main` gets a release tag, `vX.Y.Z`
-(`.github/workflows/tag-main.yml`). A binary built from `main` is identified by
-that tag and by its commit:
+(`.github/workflows/tag-main.yml`), and a GitHub release
+(`.github/workflows/release.yml`). A binary is identified by its release tag.
 
-- the container image's labels: `org.opencontainers.image.version` (the tag),
-  `org.opencontainers.image.revision` (the commit) and
-  `org.opencontainers.image.source` (this repository);
-- the record in the image:
+People who use the binary over a network never receive it, so each release
+publishes what would otherwise only be readable from the binary. For each
+architecture (`amd64`, `arm64`), the release attaches the output of the reference
+build ([`builder.Dockerfile`](builder.Dockerfile)) of that tag:
 
-  ```sh
-  cat /opt/xk6-load-toolkit/build-info.json   # "commit", "arch", "sha256" of the binary
-  ```
+| Asset | Contents |
+|---|---|
+| `build-info-<arch>.json` | `tag`, `commit`, `toolkitDir` (the directory the build checked this repository out to), `k6Version`, `arch`, and the binary's `sha256` |
+| `go-version-m-<arch>.txt` | `go version -m` of the binary: the Go toolchain, the build settings, and every linked module with its version and `h1:` checksum |
+| `SHA256SUMS` | The checksums of the files above |
 
-Read this file at that tag (or commit):
-`https://github.com/browserstack/xk6-load-toolkit/blob/<tag>/SOURCE.md`.
+Releases: <https://github.com/browserstack/xk6-load-toolkit/releases>. For tag
+`<tag>`, read this file at
+`https://github.com/browserstack/xk6-load-toolkit/blob/<tag>/SOURCE.md` and the
+assets at `https://github.com/browserstack/xk6-load-toolkit/releases/tag/<tag>`.
 
 ## Linked components
 
@@ -35,7 +39,7 @@ Read this file at that tag (or commit):
 | Component | Go module | Version | Commit | Licence | Source |
 |---|---|---|---|---|---|
 | k6 | `go.k6.io/k6/v2` | v2.2.0 | `00a9a1b7f552d6bb4337278b10ae25aac0f4e666` | AGPL-3.0 | <https://github.com/grafana/k6/tree/v2.2.0> |
-| xk6-load-toolkit | `github.com/browserstack/xk6-load-toolkit` | the image's `org.opencontainers.image.version` label | the `commit` in `build-info.json` (also the `org.opencontainers.image.revision` label) | AGPL-3.0 | <https://github.com/browserstack/xk6-load-toolkit/tree/<tag>> |
+| xk6-load-toolkit | `github.com/browserstack/xk6-load-toolkit` | the release tag, `vX.Y.Z` | the `commit` in the release's `build-info-<arch>.json` | AGPL-3.0 | <https://github.com/browserstack/xk6-load-toolkit/tree/<tag>> |
 
 ### Third-party extensions (15, pinned in `extensions.json`)
 
@@ -65,11 +69,9 @@ version.
 
 Every other module linked into the binary is resolved by Go's minimal version
 selection from the `go.mod` files of the components above, so it is fixed by
-them. The binary records the full list with versions and checksums:
-
-```sh
-go version -m k6        # every linked module, its version and its h1: checksum
-```
+them. The binary records the full list with versions and checksums, and each
+release publishes it as `go-version-m-<arch>.txt` (the output of
+`go version -m k6`).
 
 Each listed module's source is available from the Go module proxy at that
 version (`https://proxy.golang.org/<module>/@v/<version>.zip`) and is under its
@@ -96,63 +98,38 @@ All in this repository at the same commit:
 | [`extensions.json`](extensions.json) | The manifest: the k6 version and every extension with its pinned version. |
 | [`build.sh`](build.sh) | Turns the manifest into `xk6 build --k6-version … --with <module>@<version> …` and runs it with CGO off. |
 | [`scripts/release-gate.sh`](scripts/release-gate.sh) | Reads the binary's `go version -m` output and fails unless every pin above is linked at exactly its version. |
-| This file | The builder stage below, the toolchain pins and the component list. |
-
-### Builder stage
-
-The container stage the binary is built in. The `golang` image digest and the
-xk6 version are the pins listed under [Build tools](#build-tools).
-
-```dockerfile
-FROM --platform=linux/amd64 golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS k6-builder
-
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git jq && \
-    rm -rf /var/lib/apt/lists/*
-
-RUN go install go.k6.io/xk6/cmd/xk6@v1.4.12 && ln -sf /go/bin/xk6 /usr/local/bin/xk6
-
-# The commit from build-info.json, and the directory the original build checked
-# this repository out to (see "Rebuilding the exact binary" below).
-ARG TOOLKIT_COMMIT
-ARG TOOLKIT_DIR=/src/xk6-load-toolkit
-ARG TARGETARCH=amd64
-
-RUN git clone https://github.com/browserstack/xk6-load-toolkit.git "$TOOLKIT_DIR" && \
-    git -C "$TOOLKIT_DIR" checkout --detach "$TOOLKIT_COMMIT"
-
-WORKDIR $TOOLKIT_DIR
-RUN GOOS=linux GOARCH="$TARGETARCH" CGO_ENABLED=0 ./build.sh --output /out/k6 && \
-    scripts/release-gate.sh --binary /out/k6 --arch "$TARGETARCH"
-```
+| [`builder.Dockerfile`](builder.Dockerfile) | The reference build: the pinned Go image and xk6, the checkout of a given commit into a given directory, `build.sh`, the release gate, and the `build-info-<arch>.json` and `go-version-m-<arch>.txt` records. |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) | Runs `builder.Dockerfile` for both architectures at each release tag and attaches its records to the GitHub release. |
+| This file | The toolchain pins and the component list. |
 
 ## Rebuilding the exact binary
 
-1. Read `commit`, `arch` and `sha256` from `/opt/xk6-load-toolkit/build-info.json`
-   in the image, and copy the binary out of it.
-2. Read the directory the original build checked this repository out to. Go
-   records it in the binary, and it is part of the binary's contents:
+1. From the release of the tag, download `build-info-<arch>.json` and
+   `go-version-m-<arch>.txt`. Note its `commit`, `toolkitDir` and `sha256`.
+   `toolkitDir` matters: Go records the directory this repository was checked
+   out to in the binary (the `=>` line under `xk6-load-toolkit` in
+   `go-version-m-<arch>.txt`), so it is part of the binary's contents.
+2. Build with [`builder.Dockerfile`](builder.Dockerfile) at that tag, passing
+   those values:
 
    ```sh
-   go version -m k6 | grep -A1 'xk6-load-toolkit'   # the "=>" line is the directory
-   ```
-
-3. Build with the stage above, passing those values:
-
-   ```sh
-   docker build --target k6-builder \
+   docker build -f builder.Dockerfile --target release-assets \
      --build-arg TOOLKIT_COMMIT=<commit> \
-     --build-arg TOOLKIT_DIR=<directory from step 2> \
-     --build-arg TARGETARCH=<arch> \
-     -t k6-rebuild -f <file holding the stage> .
-   docker run --rm k6-rebuild sha256sum /out/k6
+     --build-arg TOOLKIT_DIR=<toolkitDir> \
+     --build-arg ARCH=<arch> \
+     --output type=local,dest=rebuild .
    ```
 
-4. Compare. The `sha256` should equal the one in `build-info.json`, and
-   `go version -m` of the two binaries should match line for line. If the hashes
-   differ, the `go version -m` diff names the input that differs.
+3. Compare. The `sha256` in `rebuild/build-info-<arch>.json` should equal the
+   release's, and `rebuild/go-version-m-<arch>.txt` should match the release's
+   line for line. If the hashes differ, the `go version -m` diff names the input
+   that differs. To keep the binary itself, build `--target k6-builder` and copy
+   `/out/k6` out of that image.
 
 ## Keeping this file current
 
 A change to `extensions.json`, to the Go image or `go-version`, or to the xk6
 version must update this file in the same commit, so that this file at any
-commit describes the binaries built from that commit.
+commit describes the binaries built from that commit. `builder.Dockerfile`
+carries the same Go image and xk6 pins; `scripts/check-source-md.sh` fails when
+any of them disagree.

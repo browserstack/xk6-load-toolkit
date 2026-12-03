@@ -30,9 +30,13 @@ if [[ "$PUSH" -eq 1 ]]; then
   git fetch --quiet --tags "$REMOTE"
 fi
 
+# In a GitHub Actions step, hand the tag to later steps as the `tag` output.
+emit() { if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo "tag=$1" >> "$GITHUB_OUTPUT"; fi; }
+
 existing="$(git tag --points-at "$sha" --list "${SERIES}.*" | grep -E "^${SERIES//./\\.}\.[0-9]+$" | head -1 || true)"
 if [[ -n "$existing" ]]; then
   echo "tag-release: $sha is already $existing"
+  emit "$existing"
   exit 0
 fi
 
@@ -44,3 +48,4 @@ if [[ "$PUSH" -eq 1 ]]; then
   git push --quiet "$REMOTE" "refs/tags/${next}"
 fi
 echo "tag-release: tagged $sha as $next"
+emit "$next"
