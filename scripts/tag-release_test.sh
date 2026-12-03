@@ -35,6 +35,13 @@ git tag v0.2.0 "$c1"
 c3="$(commit three)"
 check "numeric, series-only max" "tag-release: tagged $c3 as v0.1.10" "$(bash "$SCRIPT" "$c3" --no-push)"
 
+gh_out="$WORK/github_output"
+c4="$(commit four)"
+GITHUB_OUTPUT="$gh_out" bash "$SCRIPT" "$c4" --no-push >/dev/null
+check "new tag is a step output" "tag=v0.1.11" "$(tail -1 "$gh_out")"
+GITHUB_OUTPUT="$gh_out" bash "$SCRIPT" "$c4" --no-push >/dev/null
+check "existing tag is a step output" "tag=v0.1.11" "$(tail -1 "$gh_out")"
+
 check "rejects a non-commit" "1" "$(bash "$SCRIPT" deadbeef >/dev/null 2>&1; echo $?)"
 check "rejects a bad series" "2" "$(bash "$SCRIPT" "$c3" --series 0.1 >/dev/null 2>&1; echo $?)"
 

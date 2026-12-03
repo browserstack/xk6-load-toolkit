@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
 # check-source-md.sh — fail when SOURCE.md no longer lists what the build uses:
-# the manifest's k6 version, every pinned extension at its version, and the Go
-# version CI builds with.
+# the manifest's k6 version, every pinned extension at its version, the Go
+# version CI builds with, and the Go image and xk6 version builder.Dockerfile
+# builds the release records with.
 #
-#   scripts/check-source-md.sh [--manifest extensions.json] [--source SOURCE.md] [--ci .github/workflows/ci.yml]
+#   scripts/check-source-md.sh [--manifest extensions.json] [--source SOURCE.md]
+#     [--ci .github/workflows/ci.yml] [--builder builder.Dockerfile]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MANIFEST="$ROOT/extensions.json"
 SOURCE="$ROOT/SOURCE.md"
 CI="$ROOT/.github/workflows/ci.yml"
+BUILDER="$ROOT/builder.Dockerfile"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --manifest) MANIFEST="$2"; shift 2 ;;
     --source) SOURCE="$2"; shift 2 ;;
     --ci) CI="$2"; shift 2 ;;
+    --builder) BUILDER="$2"; shift 2 ;;
     *) echo "check-source-md: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -39,6 +43,15 @@ pinned="$(jq '[.extensions[] | select(.version)] | length' "$MANIFEST")"
 go_version="$(sed -nE 's/.*go-version: "([0-9.]+)".*/\1/p' "$CI" | head -1)"
 [[ -n "$go_version" ]] || fail "no go-version in $CI"
 grep -qF "go${go_version}," "$SOURCE" || fail "Go toolchain go${go_version} (from $CI) is not listed"
+
+go_image="$(sed -nE 's/^FROM .*(golang:[^ ]+@sha256:[0-9a-f]{64}).*/\1/p' "$BUILDER" | head -1)"
+[[ -n "$go_image" ]] || fail "no pinned golang image in $BUILDER"
+grep -qF "\`$go_image\`" "$SOURCE" || fail "Go image $go_image (from $BUILDER) is not listed"
+[[ "$go_image" == "golang:${go_version}-"* ]] || fail "Go image $go_image (from $BUILDER) is not go${go_version} (from $CI)"
+
+xk6_version="$(sed -nE 's#.*go\.k6\.io/xk6/cmd/xk6@(v[0-9.]+).*#\1#p' "$BUILDER" | head -1)"
+[[ -n "$xk6_version" ]] || fail "no pinned xk6 in $BUILDER"
+grep -qE "^\| xk6 \| ${xk6_version//./\\.} " "$SOURCE" || fail "xk6 $xk6_version (from $BUILDER) is not listed"
 
 [[ "$errors" -eq 0 ]] || exit 1
 echo "check-source-md: SOURCE.md matches the manifest and go${go_version}"
