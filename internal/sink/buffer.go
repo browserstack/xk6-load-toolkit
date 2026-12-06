@@ -51,6 +51,8 @@ type rowEngine struct {
 	hold        *HoldConfig
 	// distinctCols are the indexes of the columns with a distinct budget.
 	distinctCols []int
+	// grpc forms gRPC call and stream rows; nil when none is configured.
+	grpc *grpcEngine
 }
 
 // builtinTags are the tags the computed request values read.
@@ -86,6 +88,7 @@ func newRowEngine(cfg *Config) *rowEngine {
 		joinMetrics:     toSet(cfg.Correlation.JoinMetrics),
 		hold:            cfg.Hold,
 		distinctCols:    distinctCols,
+		grpc:            newGRPCEngine(&cfg.Correlation, cols),
 	}
 }
 
@@ -205,6 +208,10 @@ type metricBuffer struct {
 	dropped uint64
 	wsRows  []row
 	wsSums  map[string]*wsSummed
+	// grpcRows are rendered call rows; grpcSums stream counters per key until
+	// the next drain. Both bounded by maxEntries, under mu.
+	grpcRows []row
+	grpcSums map[string]*rowView
 	// holdMax bounds how long a pending row waits for its join; unjoined counts
 	// join samples that found no row and held rows that expired. Both under mu.
 	holdMax  time.Duration
@@ -225,6 +232,7 @@ func newMetricBuffer(engine *rowEngine, maxEntries int, staleAfter time.Duration
 		byBytesReqID: make(map[string]string),
 		maxEntries:   maxEntries,
 		wsSums:       make(map[string]*wsSummed),
+		grpcSums:     make(map[string]*rowView),
 	}
 	if h := engine.hold; h != nil {
 		// A held row must leave before staleAfter would drop it.
@@ -236,6 +244,11 @@ func newMetricBuffer(engine *rowEngine, maxEntries int, staleAfter time.Duration
 func (b *metricBuffer) add(sample metrics.Sample) {
 	e := b.engine
 	metricName := sampleMetricName(sample)
+	// gRPC rows are complete on arrival; nothing correlates with them.
+	if e.grpc.isRowMetric(metricName) {
+		b.addGRPC(sample, metricName)
+		return
+	}
 	if _, ok := e.wsMetrics[metricName]; ok {
 		b.addWS(sample, metricName, false)
 		return
@@ -465,7 +478,7 @@ func (b *metricBuffer) drainWSLocked() []row {
 }
 
 // drainReady returns complete requests last seen before completeBefore, drops
-// stale incomplete ones, and returns every WebSocket row.
+// stale incomplete ones, and returns every gRPC and WebSocket row.
 func (b *metricBuffer) drainReady(completeBefore time.Time) []row {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -489,6 +502,7 @@ func (b *metricBuffer) drainReady(completeBefore time.Time) []row {
 			b.removeEntry(id, entry)
 		}
 	}
+	rows = append(rows, b.drainGRPCLocked()...)
 	return append(rows, b.drainWSLocked()...)
 }
 
@@ -506,6 +520,7 @@ func (b *metricBuffer) drainAll() []row {
 		}
 		b.removeEntry(id, entry)
 	}
+	rows = append(rows, b.drainGRPCLocked()...)
 	return append(rows, b.drainWSLocked()...)
 }
 
@@ -533,12 +548,12 @@ func (b *metricBuffer) droppedCount() uint64 {
 	return b.dropped
 }
 
-// pending counts buffered requests that can still become rows. An entry with no
-// request line never does, so it must not hold this above zero.
+// pending counts buffered requests and gRPC rows that can still become rows.
+// An entry with no request line never does, so it must not hold this above zero.
 func (b *metricBuffer) pending() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	n := 0
+	n := len(b.grpcRows) + len(b.grpcSums)
 	for _, entry := range b.entries {
 		if entry.hasRequestLine {
 			n++

@@ -1,4 +1,4 @@
-// Package sink is the output capability: it posts request, WebSocket and
+// Package sink is the output capability: it posts request, WebSocket, gRPC and
 // check rows as JSONEachRow to a ClickHouse-HTTP-compatible endpoint, writes
 // the run-progress markers and enforces the time-series cardinality budget.
 package sink
@@ -107,6 +107,42 @@ type CorrelationConfig struct {
 	// JoinMetrics never form rows: their metadata is merged into the request row
 	// whose bytesIdMetaKey id they carry.
 	JoinMetrics []string `json:"joinMetrics,omitempty"`
+	// GRPCCallMetric forms one gRPC call row per sample (k6: grpc_req_duration).
+	GRPCCallMetric string `json:"grpcCallMetric,omitempty"`
+	// GRPCStreamMetrics are gRPC stream counters summed per key and time bucket.
+	GRPCStreamMetrics *GRPCStreamMetrics `json:"grpcStreamMetrics,omitempty"`
+	// GRPCReflectionName names a gRPC call with no name, service/method or url
+	// tag; empty means defaultGRPCReflectionName.
+	GRPCReflectionName string `json:"grpcReflectionName,omitempty"`
+	// GRPCStreamBucket is the time bucket stream counters are summed in.
+	GRPCStreamBucket Duration `json:"grpcStreamBucket,omitempty"`
+}
+
+// GRPCStreamMetrics names the stream counters, each optional (k6:
+// grpc_streams, grpc_streams_msgs_sent, grpc_streams_msgs_received).
+type GRPCStreamMetrics struct {
+	StreamsOpened string `json:"streamsOpened,omitempty"`
+	MsgsSent      string `json:"msgsSent,omitempty"`
+	MsgsReceived  string `json:"msgsReceived,omitempty"`
+}
+
+// names lists the configured stream counters.
+func (g *GRPCStreamMetrics) names() []string {
+	if g == nil {
+		return nil
+	}
+	var out []string
+	for _, n := range []string{g.StreamsOpened, g.MsgsSent, g.MsgsReceived} {
+		if n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// grpcEnabled reports whether any gRPC row is configured.
+func (c *CorrelationConfig) grpcEnabled() bool {
+	return c.GRPCCallMetric != "" || len(c.GRPCStreamMetrics.names()) > 0
 }
 
 // MarkersConfig names the run-progress marker files. An empty name disables that marker.
@@ -148,6 +184,8 @@ type ColumnSpec struct {
 	// JoinDefault is written on a row a join sample reached when the sources
 	// give no valid value.
 	JoinDefault *string `json:"joinDefault,omitempty"`
+	// OmitEmpty leaves the column out of a row whose value is empty ("", 0 or false).
+	OmitEmpty bool `json:"omitEmpty,omitempty"`
 }
 
 // DistinctSpec caps the distinct values of a column per process. Values beyond
@@ -263,6 +301,9 @@ func (s *Config) Validate() error {
 			}
 		}
 	}
+	if err := s.validateGRPC(); err != nil {
+		return err
+	}
 	if err := s.validateJoins(); err != nil {
 		return err
 	}
@@ -273,16 +314,28 @@ func (s *Config) Validate() error {
 // never given two roles.
 func (s *Config) rowMetrics() map[string]string {
 	c := &s.Correlation
-	roles := map[string]string{}
-	add := func(role string, names ...string) {
-		for _, n := range names {
-			if n != "" {
-				if _, taken := roles[n]; !taken {
-					roles[n] = role
-				}
+	roles := s.baseRowMetrics()
+	addRole(roles, "the gRPC call metric", c.GRPCCallMetric)
+	addRole(roles, "a gRPC stream metric", c.GRPCStreamMetrics.names()...)
+	return roles
+}
+
+// addRole gives each name a role unless it already has one.
+func addRole(roles map[string]string, role string, names ...string) {
+	for _, n := range names {
+		if n != "" {
+			if _, taken := roles[n]; !taken {
+				roles[n] = role
 			}
 		}
 	}
+}
+
+// baseRowMetrics is rowMetrics without the gRPC metrics.
+func (s *Config) baseRowMetrics() map[string]string {
+	c := &s.Correlation
+	roles := map[string]string{}
+	add := func(role string, names ...string) { addRole(roles, role, names...) }
 	for name := range httpPhaseMetrics {
 		add("an HTTP request metric", name)
 	}
@@ -291,6 +344,68 @@ func (s *Config) rowMetrics() map[string]string {
 	add("a WebSocket metric", c.WSSummedMetrics...)
 	add("the check metric", c.CheckMetric)
 	return roles
+}
+
+// grpcBuiltins are the computed values that read only gRPC rows.
+var grpcBuiltins = map[string]bool{
+	"computed:protocol":      false,
+	"computed:streamsOpened": true,
+	"computed:msgsSent":      true,
+	"computed:msgsReceived":  true,
+}
+
+// validateGRPC checks the gRPC metrics and the columns that read them.
+func (s *Config) validateGRPC() error {
+	c := &s.Correlation
+	roles := s.baseRowMetrics()
+	claim := func(where, name, role string) error {
+		if prev, taken := roles[name]; taken {
+			return fmt.Errorf("%s: %q is already %s", where, name, prev)
+		}
+		roles[name] = role
+		return nil
+	}
+	if c.GRPCCallMetric != "" {
+		if err := claim("sink.correlation.grpcCallMetric", c.GRPCCallMetric, "the gRPC call metric"); err != nil {
+			return err
+		}
+	}
+	if g := c.GRPCStreamMetrics; g != nil {
+		if len(g.names()) == 0 {
+			return errors.New("sink.correlation.grpcStreamMetrics: name at least one of streamsOpened, msgsSent, msgsReceived")
+		}
+		for _, f := range []struct{ key, name string }{
+			{"streamsOpened", g.StreamsOpened}, {"msgsSent", g.MsgsSent}, {"msgsReceived", g.MsgsReceived},
+		} {
+			if f.name == "" {
+				continue
+			}
+			if err := claim("sink.correlation.grpcStreamMetrics."+f.key, f.name, "a gRPC stream metric"); err != nil {
+				return err
+			}
+		}
+	}
+	if c.GRPCReflectionName != "" && c.GRPCCallMetric == "" {
+		return errors.New("sink.correlation.grpcReflectionName: requires sink.correlation.grpcCallMetric")
+	}
+	if c.GRPCStreamBucket != 0 && c.GRPCStreamMetrics == nil {
+		return errors.New("sink.correlation.grpcStreamBucket: requires sink.correlation.grpcStreamMetrics")
+	}
+	for i, spec := range s.Columns {
+		for _, src := range spec.From {
+			streamOnly, ok := grpcBuiltins[src]
+			if !ok {
+				continue
+			}
+			if streamOnly && c.GRPCStreamMetrics == nil {
+				return fmt.Errorf("sink.columns[%d].from: %s requires sink.correlation.grpcStreamMetrics", i, src)
+			}
+			if !c.grpcEnabled() {
+				return fmt.Errorf("sink.columns[%d].from: %s requires sink.correlation.grpcCallMetric or grpcStreamMetrics", i, src)
+			}
+		}
+	}
+	return nil
 }
 
 // validateJoins checks the verdict metric, the join metrics, the hold and the
