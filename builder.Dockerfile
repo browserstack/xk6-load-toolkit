@@ -30,14 +30,15 @@ RUN test -n "$TOOLKIT_COMMIT" || { echo "TOOLKIT_COMMIT is required" >&2; exit 1
     git -C "$TOOLKIT_DIR" checkout --detach "$TOOLKIT_COMMIT"
 
 WORKDIR $TOOLKIT_DIR
+# The jq filter stays on ONE line: a Dockerfile ends an instruction at any line
+# break without a trailing backslash, even inside a quoted string.
 RUN GOOS=linux GOARCH="$ARCH" CGO_ENABLED=0 ./build.sh --output /out/k6 && \
     scripts/release-gate.sh --binary /out/k6 --arch "$ARCH" && \
     go version -m /out/k6 > "/out/go-version-m-$ARCH.txt" && \
     jq -n --arg tag "$TOOLKIT_TAG" --arg commit "$(git rev-parse HEAD)" --arg toolkitDir "$TOOLKIT_DIR" \
       --arg k6Version "$(jq -r .k6Version extensions.json)" --arg arch "$ARCH" \
       --arg sha256 "$(sha256sum /out/k6 | cut -d' ' -f1)" \
-      '{repository: "https://github.com/browserstack/xk6-load-toolkit.git", tag: $tag, commit: $commit,
-        toolkitDir: $toolkitDir, k6Version: $k6Version, arch: $arch, sha256: $sha256}' \
+      '{repository: "https://github.com/browserstack/xk6-load-toolkit.git", tag: $tag, commit: $commit, toolkitDir: $toolkitDir, k6Version: $k6Version, arch: $arch, sha256: $sha256}' \
       > "/out/build-info-$ARCH.json"
 
 # Only the metadata leaves the build: the binary itself is not published.
