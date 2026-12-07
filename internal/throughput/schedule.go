@@ -225,6 +225,39 @@ func (l *ScheduleLimiter) AcquireUpTo(ctx context.Context, n int) (int, error) {
 	}
 }
 
+// ended reports whether the schedule's window (t0 + total) is over.
+func (l *ScheduleLimiter) ended() bool {
+	return l.timeNow().Sub(l.t0).Nanoseconds() >= l.sched.totalNs
+}
+
+// acquireInWindow is Acquire for a gRPC call: once the schedule's window is over (calls made in
+// teardown() or during a graceful ramp-down) it returns nil without a grant, instead of waiting
+// for a budget that never comes until the call's deadline. A caller already waiting when the
+// window ends is released the same way, within scheduleMaxWait.
+func (l *ScheduleLimiter) acquireInWindow(ctx context.Context) error {
+	if l.ended() {
+		return nil
+	}
+	select {
+	case l.turn <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-l.turn }()
+	for {
+		if l.ended() {
+			return nil
+		}
+		g, wait := l.tryGrantUpTo(1)
+		if g > 0 {
+			return nil
+		}
+		if err := l.doSleep(ctx, wait); err != nil {
+			return err
+		}
+	}
+}
+
 // tryGrantUpTo grants min(n, free) at now, or returns 0 and how long to wait.
 func (l *ScheduleLimiter) tryGrantUpTo(n int) (int, time.Duration) {
 	l.mu.Lock()

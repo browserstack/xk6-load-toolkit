@@ -197,7 +197,7 @@ func TestAcquireNLargerThanRateIsChunked(t *testing.T) {
 
 func TestRateBelowOneIsRejected(t *testing.T) {
 	if _, err := NewSlidingWindowLimiter(0); err == nil {
-		t.Error("rate 0 must be rejected; a 0-rps pod share is handled by the runner, not silently unthrottled here")
+		t.Error("rate 0 must be rejected; a 0-rps share is for the caller to handle (e.g. no throughput section), not silently unthrottled here")
 	}
 }
 

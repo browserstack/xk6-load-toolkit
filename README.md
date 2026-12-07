@@ -58,8 +58,18 @@ variable does not scrub the process's initial environment block (on Linux,
 
 The JS module exports `_enabled()`, `_rate()`, `_acquire()`, `_acquireN(n)`,
 `_acquireUpTo(n)`, `_scheduled()` and `_dumpTrace()`. One limiter is shared by
-every VU in the process. `_enabled()` throws on an invalid section, so a
-misconfigured run fails instead of running unthrottled.
+every VU in the process. A section that is invalid whatever the time is (a bad
+`podRps`, malformed or inconsistent `stages`, a `t0Ms` that is not a number) is
+rejected when the configuration loads, like any invalid document: the
+`load-toolkit-sink` output then refuses to start, so k6 stops before any VU
+runs. Only a schedule whose `t0Ms` is outside its window, which depends on the
+clock, is found later, when the first VU or gRPC call builds the limiter. Either
+way, `_enabled()` throws, and the first paced gRPC call aborts the test run (k6
+exits with code 104 and the error), so a misconfigured run, with or without the
+sink, never runs unthrottled or loops through failed calls. gRPC pacing needs a
+k6 built with the [k6 patches](#k6-patches): on a stock build the section still
+paces HTTP requests made through the module, and one warning on stderr says that
+gRPC calls are not paced.
 
 `schedule` follows a piecewise-linear rate: for every t, grants in (t-1s, t]
 never exceed floor(W(t)), the integral of the rate over that second.
@@ -75,6 +85,19 @@ Setting `schedule` together with `podRps` is an error. `_acquireUpTo(n)` takes
 1..n grants at one instant and returns how many, so a batch can be sent in
 slices that each fit the ceiling.
 
+gRPC calls are paced too, with no script change: when the section is present
+(valid or not; with no `throughput` section gRPC calls are never paced or failed),
+the limiter is registered with the k6 gRPC hooks (see [k6 patches](#k6-patches)),
+and each unary call and each stream open takes one grant from the same limiter
+before it starts, so HTTP and gRPC share one rate. Messages inside a stream take
+nothing, and neither does the server-reflection stream `connect({ reflect: true })`
+opens: it is connection setup, not a call, and the sink writes no row for it. The wait runs on the call's own context, so a call whose deadline passes
+while it waits fails with `DEADLINE_EXCEEDED` and is recorded as a failed call.
+With a `schedule`, a gRPC call made after the schedule's window has ended (in
+`teardown()`, or during a graceful ramp-down) goes through unpaced, since the
+rate there is 0; a call already waiting when the window ends is released the
+same way. Calls before `t0Ms` wait for the window to open.
+
 ### `tagFilter`
 
 `include` or `exclude` is a JSON string `{"test":[...],"group":[...],"scenario":[...]}`.
@@ -83,6 +106,72 @@ Levels are OR'd. `test` and `scenario` match exactly; a `group` entry matches it
 group and every nested group (`A` matches `::A::B`). The JS module exports
 `_mode()`, `_shouldRunRequest(tags)`, `_shouldRunGroup(name)` and
 `_shouldRunScenario(name)`.
+
+### `grpcCapture`
+
+Records a bounded sample of the run's gRPC calls (request message and metadata,
+response message or error, headers and trailers) as JSON lines in `file`. It
+uses the k6 gRPC hooks (see [k6 patches](#k6-patches)), so it sees every call
+whatever way the script imports `k6/net/grpc`. On a k6 built without the patches
+(a plain `xk6 build --with github.com/browserstack/xk6-load-toolkit`) the section
+fails validation, so the run does not start, rather than being accepted and
+recording nothing.
+
+| Key | Meaning |
+|---|---|
+| `file` | required: a file the caller created; samples are appended (never created, never opened through a symlink, refused unless it is a regular file) |
+| `totalVUs` | the VU ids (1..totalVUs) capturing VUs are chosen from (default 1) |
+| `vuSeed` | seed of the shuffle that picks the capturing VUs (its low 32 bits are used) |
+| `maxCapturingVUs` | how many VUs capture; absent means every VU (no cap); >= 1 when set |
+| `maxSuccess` | distinct successful calls kept (default 10; 0 keeps none) |
+| `maxErrors` | distinct failing calls kept (default 10; 0 keeps none) |
+| `maxErrorsPerScenario` | failing calls kept per scenario; absent means no per-scenario cap (`maxErrors` still applies); >= 1 when set |
+| `exclude` | `[{ "pattern": "...", "regex": false }]`: OK calls never kept, matched on the call name or full method with one leading `/` trimmed; a regex rule uses Go RE2 syntax, and one that does not compile is skipped with one warning on stderr at startup naming the rule's index (`grpcCapture.exclude[<i>]`), so a rule written for another regex engine never stops the run |
+| `redactKeys` | extra metadata keys and message fields whose values are replaced with `[REDACTED]` (case-insensitive, exact; a `-bin` suffix is ignored) |
+| `captureMessages` | record request and response message bodies (default `true`); `false` keeps metadata, status and error text only |
+
+Absent and `null` mean the default for every optional key; an explicit `0` is
+never read as "unset". A caller that needs particular caps should set
+`maxCapturingVUs`, `maxSuccess`, `maxErrors` and `maxErrorsPerScenario`
+explicitly rather than rely on the defaults.
+
+The capturing VUs are the first `min(totalVUs, maxCapturingVUs)` ids of a seeded
+Fisher-Yates shuffle of `1..totalVUs`. This algorithm is part of the extension's
+stable behaviour (unit tests pin it with fixed vectors), so a caller can compute
+the same set:
+
+```
+ids = [1..n]; s = vuSeed mod 2^32
+for i = n-1 down to 1:
+  s = (1664525 * s + 1013904223) mod 2^32
+  j = s mod (i + 1); swap ids[i], ids[j]
+capturing = ids[0 : min(n, maxCapturingVUs)]
+```
+
+One sample is kept per (scenario, call name, status code). Messages are
+protojson, cut at 64 KB; each metadata map is cut at 16 KB; `truncated` is true
+when any of them was cut. A `-bin` metadata value is binary and is written
+base64-encoded (standard alphabet, padded). A file that cannot be opened or
+written turns capture off for the run, with one line on stderr.
+
+Redaction replaces values with `[REDACTED]`:
+
+- **By key**, in metadata and in message fields (protojson names, so at any
+  depth): any key containing `authorization`, `cookie`, `token`, `secret`,
+  `password`, `passwd`, `credential`, `signature`, `api-key`, `apikey`,
+  `access-key`, `accesskey`, `private-key`, `privatekey`, `session`, `jwt`,
+  `ocp-apim-subscription-key` or `x-functions-key`; any key ending in `-key` or
+  `_key`; any key with an `auth` or `key` segment (split on `-`, `_` and `.`, so
+  `x-auth` matches but `:authority` and `author` do not); and every `redactKeys`
+  entry. A binary key's `-bin` suffix is ignored. Matching is case-insensitive.
+- **By value**, in metadata values, message string values and status error text:
+  a `Bearer <credential>` (the credential is replaced, the scheme kept), a
+  `Basic <credential>` that decodes to `user:password`, and any JWT-shaped string
+  (`eyJ….….…`).
+
+A message is re-encoded as compact JSON with its fields in sorted order. No list
+can know every service's secrets, so treat the file as sensitive and review it
+before it leaves the machine.
 
 ### `sink`
 
@@ -109,8 +198,9 @@ Rows are posted as `JSONEachRow` to a ClickHouse-HTTP-compatible endpoint
 | `summary` | a one-line run summary file written at stop; see below |
 
 Every key added after the first release (`correlation.verdictMetric`,
-`correlation.joinMetrics`, `hold`, `summary`, `cardinality.exemptMetrics` and the
-column bounds) is optional; without them rows are byte-for-byte what they were.
+`correlation.joinMetrics`, the `correlation.grpc*` keys, `hold`, `summary`,
+`cardinality.exemptMetrics`, the column bounds and `omitEmpty`) is optional;
+without them rows are byte-for-byte what they were.
 
 #### Columns
 
@@ -130,13 +220,20 @@ WebSocket), `errorCount`, `url` (method-prefixed real URL), `requestName`
 (method-prefixed name tag, or the metric name on WebSocket rows), `group`, `vus`,
 `duration`, `latency`, `connect`, `bytesSent`, `bytesReceived`.
 
+gRPC rows (see [gRPC rows](#grpc-rows)) read the same built-ins plus `protocol`
+(empty on request and WebSocket rows, `grpc` or `grpc_stream` on gRPC rows),
+`streamsOpened`, `msgsSent` and `msgsReceived` (0 on every other row).
+`protocol` requires `correlation.grpcCallMetric` or `grpcStreamMetrics`; the three
+counters require `grpcStreamMetrics`.
+
 Request rows can also read `failedVerdict`: `1` when the
 `correlation.verdictMetric` sample reported a failure, `0` when it reported
 success and `-1` when none arrived (and on WebSocket rows). It requires
 `correlation.verdictMetric`.
 
 Check rows (`assertionColumns`): `timestamp`, `parentLabel` and `parentStatus`
-(the name/url and status of the same VU's previous request), `failed`.
+(the name/url and status of the same VU's previous request, or its previous gRPC
+call when gRPC rows are configured), `failed`.
 
 Numeric and boolean built-ins cannot be part of a fallback list.
 
@@ -151,6 +248,10 @@ A string-sourced column can carry optional bounds:
 | `when` | `[{source, equals}]`: all must hold, else the column is empty (`0` for `uint`); without `equals` a condition holds on any non-empty value |
 | `joinDefault` | written on a row a join sample reached when the sources give no valid value; requires `correlation.joinMetrics` |
 
+Any column, computed ones included, can set `omitEmpty: true`: the column is
+left out of a row whose value is `""`, `0` or `false`. Use it for columns only
+some rows carry, such as the gRPC ones, so the other rows stay unchanged.
+
 #### Correlation
 
 | Key | Meaning |
@@ -164,6 +265,63 @@ A string-sourced column can carry optional bounds:
 | `checkMetric` | the check metric (`checks`) |
 | `verdictMetric` | a per-request pass/fail metric (e.g. `http_req_failed`), joined to its request by the same key as the phase metrics; feeds `computed:failedVerdict` |
 | `joinMetrics` | metrics that never form rows: each sample's metadata is merged into the request row carrying the same `bytesIdMetaKey` id (requires `bytesIdMetaKey`). A sample that finds no row adds its value (1 to 1e6, anything else counts as 1) to the `unjoined` counter |
+| `grpcCallMetric` | the metric that forms one gRPC call row per sample (k6: `grpc_req_duration`) |
+| `grpcStreamMetrics` | `{streamsOpened, msgsSent, msgsReceived}`: the gRPC stream counters (k6: `grpc_streams`, `grpc_streams_msgs_sent`, `grpc_streams_msgs_received`), each optional |
+| `grpcReflectionName` | the row name of a call with no `name`, `service`/`method` or `url` tag (k6's server-reflection call); default `__grpc_reflection_connect__`; requires `grpcCallMetric` |
+| `grpcMissingStatus` | the `status` (and `statusMessage`) of a call recorded without a `status` tag; default `NO_STATUS`; requires `grpcCallMetric` |
+| `grpcStreamBucket` | the time bucket stream counters are summed in (default `10s`); requires `grpcStreamMetrics` |
+
+#### gRPC rows
+
+Off unless `correlation.grpcCallMetric` or `grpcStreamMetrics` is set; until then
+gRPC samples form no rows. Names are matched exactly, so a script's own `grpc_*`
+metrics are never gRPC rows.
+
+- **Call rows**: every `grpcCallMetric` sample is one row on arrival. `requestName`
+  is the `name` tag, else `/<service>/<method>`, else the `url` tag from its first
+  `/`, else `grpcReflectionName`; `url` is the `url` tag as is; `status` is the
+  `status` tag, or `grpcMissingStatus` when absent; `statusMessage` is the gRPC enum name
+  for 0 to 16 (`OK` ... `UNAUTHENTICATED`), else the status itself; `errorCount` is
+  0 only for status `0`; `duration` is the call time. With `sendTimeRestamp` the
+  row is stamped at the send instant (sample time minus duration).
+- **The reflection call ending `CANCELLED`** (status `1` on a call named
+  `grpcReflectionName`) forms no row, marks no script data and is never a check's
+  parent. k6 cancels the reflection stream when `connect()` returns, so that
+  status is not a call. Every other reflection status is written, and a named call
+  ending `CANCELLED` stays an error.
+- **System tags that name no call**: when the run disables every system tag a
+  call name comes from (`name`, `url`, and `method` or `service`), no call can be
+  told apart from the reflection call. Every call is then named
+  `__grpc_unnamed__` and none is dropped, so a real call's `CANCELLED` is kept as
+  an error (the reflection call's `CANCELLED` is then written too).
+- **Stream rows**: the stream counters are summed per `grpcStreamBucket`, row
+  name, `url`, `scenario`, `group` and every tag and metadata value the columns
+  read, until the next flush, into one row each: `protocol` `grpc_stream`, the
+  three counters, empty `status` and `statusMessage`, `duration` and `errorCount`
+  0, stamped at the first sample.
+- gRPC rows leave on every flush, count as pending for the push marker, share the
+  `buffers.metricMax` cap (overflow is shed and counted) and mark `scriptData`.
+  A finished call becomes its VU's last request for check correlation (label =
+  `requestName`, status = `status`).
+
+```json
+{
+  "correlation": {
+    "grpcCallMetric": "grpc_req_duration",
+    "grpcStreamMetrics": {"streamsOpened": "grpc_streams", "msgsSent": "grpc_streams_msgs_sent",
+                          "msgsReceived": "grpc_streams_msgs_received"}
+  },
+  "columns": [
+    {"name": "protocol", "from": "computed:protocol", "omitEmpty": true},
+    {"name": "streamsOpened", "from": "computed:streamsOpened", "omitEmpty": true},
+    {"name": "msgsSent", "from": "computed:msgsSent", "omitEmpty": true},
+    {"name": "msgsReceived", "from": "computed:msgsReceived", "omitEmpty": true}
+  ]
+}
+```
+
+(Only the keys gRPC adds are shown.) With `omitEmpty`, request and WebSocket
+rows carry none of these columns and stay byte-for-byte what they were.
 
 #### Hold
 
@@ -178,8 +336,8 @@ the same marker, is then not counted again. Requires `correlation.joinMetrics`.
 
 `{dir, totalRows, scriptData, pushAttempted, iteration, iterationThreshold, dataMetricPrefixes}`.
 `totalRows` holds the number of rows delivered. The others are written once with
-`1`: `scriptData` on the first sample whose metric is the check metric or starts
-with a `dataMetricPrefixes` entry, `pushAttempted` before the first POST, and
+`1`: `scriptData` on the first sample whose metric is the check metric, a gRPC
+row metric or starts with a `dataMetricPrefixes` entry, `pushAttempted` before the first POST, and
 `iteration` after `iterationThreshold` (default 3) iterations. Stale markers are
 removed at start. An empty name disables that marker.
 
@@ -247,8 +405,9 @@ ones.) The summary then reads, for example,
 
 ## Building k6 with the bundled extensions
 
-`extensions.json` lists the k6 version (`k6Version`), this module (`repoPath: "."`)
-and the third-party extensions bundled with it, each pinned to one version.
+`extensions.json` lists the k6 version (`k6Version`), the k6 patches
+(`k6Patches`), this module (`repoPath: "."`) and the third-party extensions
+bundled with it, each pinned to one version.
 `build.sh` turns it into a static binary with
 [xk6](https://github.com/grafana/xk6) (needs Go, xk6 and jq):
 
@@ -259,9 +418,45 @@ scripts/release-gate.sh --binary dist/k6-linux-amd64 --arch amd64
 
 `scripts/release-gate.sh` reads the binary's Go build information
 (`go version -m`) and fails unless it is linux/`<arch>` with CGO off, links
-`go.k6.io/k6/v2` at `k6Version`, links every pinned extension at exactly its
-version (not replaced) and this module, and links no other xk6 module than the
-ones k6 itself requires.
+`go.k6.io/k6/v2` at `k6Version` (replaced by exactly the patched copy when
+`k6Patches` is set), links every pinned extension at exactly its version (not
+replaced) and this module, and links no other xk6 module than the ones k6
+itself requires.
+
+### k6 patches
+
+`k6Patches` lists patch files under `patches/`. `build.sh` downloads the pinned
+k6 source through the Go module proxy, copies it to
+`/tmp/xk6-load-toolkit/k6-<version>-patched` (a fixed path, because the
+directory is recorded in the binary's build info; `/tmp/xk6-load-toolkit` must
+be a directory owned by the building user, not a symlink, and is kept at mode
+0700, and concurrent builds on one host take turns on a lock in it), applies each patch with
+`git apply`, and builds with `--replace go.k6.io/k6/v2=<that directory>`. A patch
+that no longer applies fails the build, and so does a binary not linked against
+the patched copy. Bumping `k6Version` means re-checking every patch.
+
+| Patch | Why |
+|---|---|
+| `k6-grpc-deadline.patch` | stock k6 drops the `grpc_req_duration` sample of a call that ends with `DEADLINE_EXCEEDED` (the deadline cancels the context the sample is pushed with); the patch pushes it against the VU context, so timed-out calls are counted |
+| `k6-grpc-capture.patch` | adds `lib/netext/grpccapture`: a hook an extension registers to observe every gRPC call's stats (used by `grpcCapture`) and a pacer called with the method name before each unary call and stream open (used by `throughput`) |
+
+The hooks live in k6's gRPC client rather than in a JavaScript wrapper around
+`k6/net/grpc`, because a wrapper only sees calls made through the module's
+default export: a script that writes `import { Client } from "k6/net/grpc"`,
+`import { Client as C } ...` or `import * as grpc ...` bypasses it, and a wrapper
+cannot recover the samples k6 drops for timed-out calls.
+
+The Go code that uses the hooks (`internal/grpccapture/hook.go`,
+`internal/throughput/grpc_hook.go`) builds only against the patched k6, with
+`-tags k6patched`, which `build.sh` passes to xk6 (with xk6's default
+`-trimpath` and `-ldflags=-s -w`). Without the tag it compiles to stubs, so a
+plain `go test ./...` runs against stock k6, and so does a plain `xk6 build`:
+such a binary rejects a `grpcCapture` section at startup and warns on stderr
+that a `throughput` section does not pace gRPC calls.
+
+Each patch starts with a header (text before the first `diff`, which `git apply`
+ignores) recording that BrowserStack modified the k6 files it changes, and when.
+`NOTICE` says the same for the built binaries.
 
 ## Distribution
 
@@ -285,12 +480,15 @@ scripts/release-gate.sh --binary dist/k6-linux-amd64 --arch amd64 --manifest ext
 
 ```
 register.go            the only root file: init() registers the output and the two JS
-                       modules with k6; the package exports nothing
+                       modules with k6 and connects the gRPC hooks; the package exports
+                       nothing
+patches/               the k6 patches build.sh applies
 internal/config/       reads the document at init, applies env.unset, strict decode,
                        composes the capability sections and validates each one
 internal/sink/         the output: buffers, columns, cardinality guard, markers
 internal/throughput/   the limiter, the schedule and their JS module; testdata/ holds
                        the schedule fixtures and their generator
+internal/grpccapture/  the gRPC call capture and its k6-hook adapter (hook.go)
 internal/tag-filter/   the tag filter, its JS module and the check-sample policy
                        (package tagfilter: Go package names cannot contain '-',
                        so importers use `tagfilter "…/internal/tag-filter"`)
@@ -318,9 +516,18 @@ interface; the root package hands it over.
 ## Tests
 
 ```sh
-go test ./...
+go test ./...                     # unit tests, against stock k6
+GOOS=windows go build ./...       # the extension must build on every xk6 target
 scripts/release-gate_test.sh
+GOOS=linux GOARCH=amd64 ./build.sh --output dist/k6 && \
+  scripts/release-gate.sh --binary dist/k6 --arch amd64   # compiles the hooked code
 ```
+
+`go mod tidy` reads every build tag, including `k6patched`, whose hook files
+import `go.k6.io/k6/v2/lib/netext/grpccapture`: that package exists only in the
+patched k6, so plain `go mod tidy` stops with "no required module provides
+package". Use `go mod tidy -e`, which reports that one import and tidies the
+rest; CI checks that it leaves `go.mod` and `go.sum` unchanged.
 
 ## License
 
