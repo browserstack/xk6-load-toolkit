@@ -33,6 +33,13 @@ jobs:
         run: go vet ./...
       - name: go test
         run: go test -race -count=1 ./...
+      # xk6 builds the extension for every k6 target, Windows included.
+      - name: go build (windows)
+        run: GOOS=windows GOARCH=amd64 go build ./...
+      # Plain `go mod tidy` fails on the k6patched hook files' import of the patched k6's
+      # grpccapture package; -e tidies everything else (see README, Tests).
+      - name: go mod tidy -e leaves go.mod and go.sum unchanged
+        run: go mod tidy -e && git diff --exit-code go.mod go.sum
       - name: Release gate tests
         run: bash scripts/release-gate_test.sh
       - name: SOURCE.md lists the pinned components

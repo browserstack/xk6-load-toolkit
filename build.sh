@@ -45,6 +45,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Absolute before anything changes directory: patch paths below are resolved against it
+# from inside the patched k6 copy, so a relative --repo-root (e.g. ".") would break there.
+REPO_ROOT="$(cd "$REPO_ROOT" 2>/dev/null && pwd)" || { echo "Repo root not found" >&2; exit 1; }
+
 [[ -f "$MANIFEST" ]] || { echo "Manifest not found: $MANIFEST" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "jq is required to parse the manifest" >&2; exit 1; }
 command -v xk6 >/dev/null 2>&1 || { echo "xk6 is not on PATH; install with: go install go.k6.io/xk6/cmd/xk6@<version>" >&2; exit 1; }
@@ -100,9 +104,33 @@ if [[ ${#K6_PATCHES[@]} -gt 0 ]]; then
     echo "[build] ERROR: could not download ${K6_MODULE}@${K6_VERSION} source" >&2; exit 1; }
   # A fixed path, not a temp dir: the replacement directory is recorded in the
   # binary's build info, so a random path would make every build differ.
-  PATCHED_K6_DIR="/tmp/xk6-load-toolkit/k6-${K6_VERSION}-patched"
+  PATCHED_K6_BASE="/tmp/xk6-load-toolkit"
+  PATCHED_K6_DIR="${PATCHED_K6_BASE}/k6-${K6_VERSION}-patched"
+  # The base directory is shared, fixed and under /tmp, so it must be ours before anything in
+  # it is deleted or trusted: created 0700, not a symlink, owned by this user. /tmp's sticky bit
+  # then keeps anyone else from replacing it.
+  (umask 077 && mkdir -p "$PATCHED_K6_BASE")
+  if [[ -L "$PATCHED_K6_BASE" || ! -d "$PATCHED_K6_BASE" || ! -O "$PATCHED_K6_BASE" ]]; then
+    echo "[build] ERROR: ${PATCHED_K6_BASE} exists and is not a directory owned by $(id -un); remove it and rebuild" >&2
+    exit 1
+  fi
+  chmod 0700 "$PATCHED_K6_BASE"
+  # Serialise builds on this host: two concurrent builds would delete and patch the same copy.
+  # The lock lives in the 0700 directory and is held until this script exits.
+  lock="${PATCHED_K6_BASE}/build.lock"
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$lock"
+    flock -w 1800 9 || { echo "[build] ERROR: another build holds ${lock}" >&2; exit 1; }
+  else
+    # No flock (macOS): mkdir is atomic, and the trap releases the lock on exit.
+    waited=0
+    until mkdir "${lock}.d" 2>/dev/null; do
+      [[ "$waited" -lt 1800 ]] || { echo "[build] ERROR: another build holds ${lock}.d" >&2; exit 1; }
+      sleep 2; waited=$((waited + 2))
+    done
+    trap 'rmdir "${lock}.d" 2>/dev/null || true' EXIT
+  fi
   rm -rf "$PATCHED_K6_DIR"
-  mkdir -p "$(dirname "$PATCHED_K6_DIR")"
   cp -R "$k6_src_dir" "$PATCHED_K6_DIR"
   chmod -R u+w "$PATCHED_K6_DIR"
   for patch_path in "${K6_PATCHES[@]}"; do

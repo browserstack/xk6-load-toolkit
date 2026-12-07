@@ -1,3 +1,13 @@
+xk6-load-toolkit: patches/k6-grpc-deadline.patch
+
+Modified by BrowserStack. This patch modifies k6 (go.k6.io/k6/v2, Copyright Grafana Labs),
+licensed under the GNU Affero General Public License v3.0; the patched files remain under that
+licence. Changes: pushes a gRPC call's grpc_req_duration sample against the VU context, so a
+call that ends with DEADLINE_EXCEEDED is still counted.
+Date of modification: 2026-12-01 (created).
+
+Applied by build.sh with `git apply -p1`; git apply ignores this text before the first diff.
+
 diff --git a/internal/js/modules/k6/grpc/client.go b/internal/js/modules/k6/grpc/client.go
 index 0d16e56..16dd603 100644
 --- a/internal/js/modules/k6/grpc/client.go

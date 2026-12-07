@@ -1,3 +1,13 @@
+xk6-load-toolkit: patches/k6-grpc-capture.patch
+
+Modified by BrowserStack. This patch modifies k6 (go.k6.io/k6/v2, Copyright Grafana Labs),
+licensed under the GNU Affero General Public License v3.0; the patched files remain under that
+licence. Changes: adds lib/netext/grpccapture (a gRPC call observer and pacer hook for
+extensions) and calls it from internal/lib/netext/grpcext.
+Dates of modification: 2026-12-01 (created), 2026-12-02, 2026-12-07.
+
+Applied by build.sh with `git apply -p1`; git apply ignores this text before the first diff.
+
 diff --git a/internal/lib/netext/grpcext/conn.go b/internal/lib/netext/grpcext/conn.go
 index 7b7d904..1ff4f6a 100644
 --- a/internal/lib/netext/grpcext/conn.go
@@ -241,7 +251,7 @@ new file mode 100644
 index 0000000..b906a53
 --- /dev/null
 +++ b/lib/netext/grpccapture/grpccapture.go
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,87 @@
 +// Package grpccapture lets an xk6 extension observe the client-side stats of every gRPC call a
 +// VU makes. It is the hook github.com/browserstack/xk6-load-toolkit uses to capture gRPC
 +// request/response samples; it is added by that repository's patch, not by upstream k6.
@@ -269,7 +279,8 @@ index 0000000..b906a53
 +	Tags func() map[string]string
 +}
 +
-+// Handler observes gRPC calls. Both methods run on the calling VU's goroutine.
++// Handler observes gRPC calls. For a unary call both methods run on the calling VU's goroutine;
++// a stream's stats arrive on the goroutines that send and receive its messages, so a Handler must be safe for concurrent use.
 +type Handler interface {
 +	// TagRPC runs when a call starts; the context it returns is the one HandleRPC receives
 +	// for every stat of that call.
