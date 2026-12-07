@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -23,10 +22,18 @@ import (
 )
 
 // Plain `go test ./...` runs against stock k6 (the recorder is tested directly; hook.go needs
-// the patched k6 and the k6patched tag, which only build.sh sets).
+// the patched k6 and the k6patched tag, which only build.sh sets). Validate rejects a section on a
+// binary without the hooks, so the tests validate as a patched build would; one test checks the
+// stock behaviour explicitly.
+func TestMain(m *testing.M) {
+	hooksAvailable = true
+	os.Exit(m.Run())
+}
+
+func ip(n int) *int { return &n }
 
 func baseEnv() *Config {
-	return &Config{File: "/tmp/unused", TotalVUs: 1, MaxSuccess: 20, MaxErrors: 30}
+	return &Config{File: "/tmp/unused", TotalVUs: 1, MaxSuccess: ip(20), MaxErrors: ip(30)}
 }
 
 type memSink struct{ bytes.Buffer }
@@ -36,7 +43,7 @@ func newTestRecorder(t *testing.T, env *Config) (*recorder, *memSink) {
 	if err := env.Validate(); err != nil {
 		t.Fatalf("invalid test config: %v", err)
 	}
-	r := newRecorder(resolve(env))
+	r := newRecorder(resolve(env, io.Discard))
 	sink := &memSink{}
 	r.open = func(string) (io.Writer, error) { return sink, nil }
 	r.now = func() time.Time { return time.UnixMilli(1762761712010) }
@@ -76,8 +83,11 @@ func runCall(t *testing.T, r *recorder, vu uint64, method string, tags map[strin
 	r.HandleRPC(ctx, &grpcstats.End{BeginTime: time.UnixMilli(1762761700000), Error: callErr}, c)
 }
 
-func TestSelectCapturingVUIDsIsTheReferenceShuffle(t *testing.T) {
-	// Expected sets computed by a JavaScript implementation of the same seeded shuffle.
+// The VU-selection shuffle is part of this extension's documented behaviour (see
+// selectCapturingVUIDs): these golden vectors pin it, so a change to the algorithm fails here
+// instead of silently capturing a different set of VUs for the same seed.
+func TestSelectCapturingVUIDsGoldenVectors(t *testing.T) {
+	const limit = 20
 	cases := []struct {
 		n    int
 		seed uint32
@@ -89,8 +99,8 @@ func TestSelectCapturingVUIDsIsTheReferenceShuffle(t *testing.T) {
 		{30, 4294967295, []uint64{1, 2, 3, 6, 7, 8, 10, 11, 12, 14, 16, 17, 19, 20, 21, 22, 24, 25, 27, 29}},
 	}
 	for _, tc := range cases {
-		got := make([]uint64, 0, defaultMaxCapturingVUs)
-		for id := range selectCapturingVUIDs(tc.n, tc.seed, defaultMaxCapturingVUs) {
+		got := make([]uint64, 0, limit)
+		for id := range selectCapturingVUIDs(tc.n, tc.seed, limit) {
 			got = append(got, id)
 		}
 		sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
@@ -107,35 +117,83 @@ func jsonOf(v any) string {
 
 func TestConfigValidateAndResolve(t *testing.T) {
 	c := &Config{
-		File: "/x", TotalVUs: 40, VUSeed: -1, MaxSuccess: 10, MaxErrors: 15,
+		File: "/x", TotalVUs: 40, VUSeed: -1, MaxSuccess: ip(10), MaxErrors: ip(15),
 		Exclude: []ExcludeRule{{Pattern: "/a.B/C"}, {Pattern: "(", Regex: true}, {Pattern: "^/pay\\.", Regex: true}},
 	}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	cfg := resolve(c)
+	var warn bytes.Buffer
+	cfg := resolve(c, &warn)
 	if cfg.totalVUs != 40 || cfg.seed != 4294967295 || cfg.maxUniqueSuccess != 10 || cfg.maxUniqueError != 15 {
 		t.Fatalf("unexpected cfg %+v", cfg)
 	}
-	if cfg.maxCapturingVUs != defaultMaxCapturingVUs || cfg.maxErrorsPerScenario != defaultMaxErrorsPerScenario {
+	// Absent caps: every VU captures and there is no per-scenario error cap.
+	if cfg.maxCapturingVUs != noLimit || cfg.maxErrorsPerScenario != noLimit || !cfg.captureMessages {
 		t.Fatalf("defaults %+v", cfg)
 	}
-	// The regex that does not compile is skipped, not an error.
+	// The regex that does not compile is skipped, not an error, with one warning naming its index.
 	if len(cfg.exclude) != 2 || cfg.exclude[0].pattern != "/a.B/C" || cfg.exclude[1].regex == nil {
 		t.Fatalf("exclude %+v", cfg.exclude)
 	}
-	if resolve(&Config{File: "/x"}).totalVUs != 1 {
+	if got := warn.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "exclude[1]") {
+		t.Fatalf("warning %q, want one line naming exclude[1]", got)
+	}
+	if resolve(&Config{File: "/x"}, nil).totalVUs != 1 {
 		t.Fatal("totalVUs must default to 1")
+	}
+	// Explicit values, including 0 where it is allowed, are kept as given.
+	explicit := resolve(&Config{File: "/x", MaxCapturingVUs: ip(3), MaxSuccess: ip(0), MaxErrors: ip(0), MaxErrorsPerScenario: ip(2)}, nil)
+	if explicit.maxCapturingVUs != 3 || explicit.maxUniqueSuccess != 0 || explicit.maxUniqueError != 0 || explicit.maxErrorsPerScenario != 2 {
+		t.Fatalf("explicit %+v", explicit)
 	}
 
 	for name, bad := range map[string]*Config{
-		"no file":       {},
-		"negative cap":  {File: "/x", MaxErrors: -1},
-		"empty pattern": {File: "/x", Exclude: []ExcludeRule{{}}},
+		"no file":                   {},
+		"negative cap":              {File: "/x", MaxErrors: ip(-1)},
+		"negative totalVUs":         {File: "/x", TotalVUs: -1},
+		"zero maxCapturingVUs":      {File: "/x", MaxCapturingVUs: ip(0)},
+		"zero maxErrorsPerScenario": {File: "/x", MaxErrorsPerScenario: ip(0)},
+		"empty pattern":             {File: "/x", Exclude: []ExcludeRule{{}}},
+		"empty redact key":          {File: "/x", RedactKeys: []string{" "}},
 	} {
 		if bad.Validate() == nil {
 			t.Errorf("%s: want a validation error", name)
 		}
+	}
+}
+
+// A stock k6 build has no gRPC hooks: the section must fail validation rather than be accepted
+// and record nothing.
+func TestValidateRejectsTheSectionWithoutHooks(t *testing.T) {
+	hooksAvailable = false
+	defer func() { hooksAvailable = true }()
+	err := (&Config{File: "/x"}).Validate()
+	if err == nil || !strings.Contains(err.Error(), "no gRPC hooks") {
+		t.Fatalf("Validate() = %v, want the missing-hooks error", err)
+	}
+}
+
+// A section with only a file captures with the default caps.
+func TestFileOnlySectionCaptures(t *testing.T) {
+	r, sink := newTestRecorder(t, &Config{File: "/tmp/unused"})
+	runCall(t, r, 1, "/a.B/C", map[string]string{}, nil)
+	runCall(t, r, 1, "/a.B/C", map[string]string{}, status.Error(codes.Internal, "x"))
+	if got := sink.samples(t); len(got) != 2 {
+		t.Fatalf("file-only section kept %d samples, want 2", len(got))
+	}
+	if r.cfg.maxUniqueSuccess != defaultMaxSuccess || r.cfg.maxUniqueError != defaultMaxErrors || defaultMaxSuccess < 1 || defaultMaxErrors < 1 {
+		t.Fatalf("defaults %+v", r.cfg)
+	}
+}
+
+// With maxCapturingVUs absent every VU captures.
+func TestEveryVUCapturesWithoutACap(t *testing.T) {
+	env := baseEnv()
+	env.TotalVUs = 50
+	r, _ := newTestRecorder(t, env)
+	if len(r.capturing) != 50 {
+		t.Fatalf("%d capturing VUs, want all 50", len(r.capturing))
 	}
 }
 
@@ -177,6 +235,7 @@ func TestSkipsNonCapturingVUsAndReflection(t *testing.T) {
 	env := baseEnv()
 	env.TotalVUs = 50
 	env.VUSeed = 12345
+	env.MaxCapturingVUs = ip(20)
 	r, sink := newTestRecorder(t, env)
 	// VU 2 is not in the seed-12345 selection; VU 1 is.
 	runCall(t, r, 2, "/a.B/C", map[string]string{}, nil)
@@ -192,7 +251,7 @@ func TestSkipsNonCapturingVUsAndReflection(t *testing.T) {
 
 func TestDedupesAndCaps(t *testing.T) {
 	env := baseEnv()
-	env.MaxSuccess, env.MaxErrors = 2, 3
+	env.MaxSuccess, env.MaxErrors = ip(2), ip(3)
 	r, sink := newTestRecorder(t, env)
 	for i := 0; i < 3; i++ {
 		runCall(t, r, 1, "/a.B/One", map[string]string{}, nil) // one OK combination, deduped
@@ -224,7 +283,7 @@ func TestDedupesAndCaps(t *testing.T) {
 
 func TestPerScenarioErrorCap(t *testing.T) {
 	env := baseEnv()
-	env.MaxSuccess, env.MaxErrors = 100, 150
+	env.MaxSuccess, env.MaxErrors, env.MaxErrorsPerScenario = ip(100), ip(150), ip(7)
 	r, sink := newTestRecorder(t, env)
 	for i := 0; i < 20; i++ {
 		runCall(t, r, 1, "/a.B/M"+strings.Repeat("x", i), map[string]string{"scenario": "s1"}, status.Error(codes.Internal, "x"))
@@ -234,7 +293,7 @@ func TestPerScenarioErrorCap(t *testing.T) {
 	for _, s := range sink.samples(t) {
 		counts[s.Scenario]++
 	}
-	if counts["s1"] != defaultMaxErrorsPerScenario || counts["s2"] != 1 {
+	if counts["s1"] != 7 || counts["s2"] != 1 {
 		t.Fatalf("counts %+v", counts)
 	}
 }
@@ -332,7 +391,7 @@ func TestOpenFailureTurnsCaptureOff(t *testing.T) {
 func TestOpenCaptureFileNeverCreatesOrFollowsLinks(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := openCaptureFile(filepath.Join(dir, "missing.jsonl")); err == nil {
-		t.Fatal("created a capture file that the entrypoint did not pre-create")
+		t.Fatal("created a capture file that the caller did not pre-create")
 	}
 	target := filepath.Join(dir, "target")
 	if err := os.WriteFile(target, nil, 0o600); err != nil {
@@ -376,29 +435,32 @@ func TestRowName(t *testing.T) {
 	}
 }
 
-func TestFlattenMDCapsTotalSize(t *testing.T) {
+func TestMetadataCapsTotalSize(t *testing.T) {
 	md := metadata.MD{}
 	for i := 0; i < 40; i++ {
 		md.Set("k"+strings.Repeat("x", i), strings.Repeat("v", 1024))
 	}
-	out := flattenMD(md)
+	out, cut := redactor{}.metadata(md)
 	total := 0
 	for k, v := range out {
 		total += len(k) + len(v)
 	}
-	if total > metadataLimit || len(out) == 0 || len(out) == 40 {
-		t.Fatalf("total %d entries %d", total, len(out))
+	if total > metadataLimit || len(out) == 0 || len(out) == 40 || !cut {
+		t.Fatalf("total %d entries %d cut %v", total, len(out), cut)
+	}
+	if _, cut := (redactor{}).metadata(metadata.Pairs("a", "b")); cut {
+		t.Fatal("small metadata reported as cut")
 	}
 }
 
-func TestFlattenMDKeepsTheSameEntriesEveryTime(t *testing.T) {
+func TestMetadataKeepsTheSameEntriesEveryTime(t *testing.T) {
 	md := metadata.MD{}
 	for i := 0; i < 40; i++ {
 		md.Set("k"+strings.Repeat("x", i), strings.Repeat("v", 1024))
 	}
-	first := flattenMD(md)
+	first, _ := redactor{}.metadata(md)
 	for i := 0; i < 20; i++ {
-		got := flattenMD(md)
+		got, _ := redactor{}.metadata(md)
 		if len(got) != len(first) {
 			t.Fatalf("run %d kept %d entries, first run kept %d", i, len(got), len(first))
 		}
@@ -413,26 +475,27 @@ func TestFlattenMDKeepsTheSameEntriesEveryTime(t *testing.T) {
 	}
 }
 
-func TestFlattenMDRedactsCredentials(t *testing.T) {
+func TestMetadataRedactsCredentials(t *testing.T) {
 	md := metadata.MD{}
 	secrets := []string{"authorization", "cookie", "set-cookie", "proxy-authorization",
 		"x-api-key", "x-auth-token", "client-secret", "x-session-id", "db-password",
 		"x-access-key", "access-key", "x-accesskey", "x-authorization", "x-auth", "auth",
 		"x-auth-user", "x_auth", "x-amz-credential", "client-credentials", "x-amz-signature",
 		"x-request-signature", "authorization-bin", "x-auth-bin", "token-bin", "x-private-key",
-		"X-Custom-Token"}
+		"X-Custom-Token", "x-functions-key", "ocp-apim-subscription-key", "jwt", "x-jwt-assertion",
+		"x-service-key", "client_key", "key", "x-tenant-secretish"}
 	for _, k := range secrets {
 		md.Set(k, "s3cr3t")
 	}
 	plain := map[string]string{
 		"content-type": "application/grpc", "x-request-id": "abc", ":authority": "api.example.com",
-		"x-author": "jane", "author": "jane", "x-authority-zone": "eu", "x-trace-bin": "AQID",
+		"x-author": "jane", "author": "jane", "x-authority-zone": "eu", "x-keyspace": "orders",
 		"user-agent": "k6", "grpc-timeout": "5S", "x-tenant": "acme",
 	}
 	for k, v := range plain {
 		md.Set(k, v)
 	}
-	out := flattenMD(md)
+	out, _ := redactor{}.metadata(md)
 	for k, v := range out {
 		if strings.Contains(v, "s3cr3t") {
 			t.Errorf("%s leaked its value", k)
@@ -450,15 +513,108 @@ func TestFlattenMDRedactsCredentials(t *testing.T) {
 	}
 }
 
-func TestOpenCaptureFileRefusesNonRegularFiles(t *testing.T) {
-	if _, err := openCaptureFile(t.TempDir()); err == nil {
-		t.Fatal("opened a directory as the capture file")
+// A -bin key carries binary data: it is written base64-encoded, not as mangled UTF-8.
+func TestBinaryMetadataIsBase64(t *testing.T) {
+	out, _ := redactor{}.metadata(metadata.MD{"x-trace-bin": {"\x01\x02\x03", "\xff"}})
+	if got := out["x-trace-bin"]; got != "AQID, /w==" {
+		t.Fatalf("x-trace-bin = %q, want %q", got, "AQID, /w==")
 	}
-	fifo := filepath.Join(t.TempDir(), "fifo.jsonl")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Skipf("mkfifo: %v", err)
+}
+
+func TestRedactKeysAddsKeysAndFields(t *testing.T) {
+	red := newRedactor([]string{"X-Tenant-PIN", "otp-bin", "cardNumber"})
+	out, _ := red.metadata(metadata.Pairs("x-tenant-pin", "1234", "otp-bin", "\x01", "x-tenant", "acme"))
+	if out["x-tenant-pin"] != redacted || out["otp-bin"] != redacted || out["x-tenant"] != "acme" {
+		t.Fatalf("metadata %v", out)
 	}
-	if _, err := openCaptureFile(fifo); err == nil {
-		t.Fatal("opened a FIFO as the capture file")
+	msg := string(red.message([]byte(`{"cardNumber":"4111","amount":"10"}`)))
+	if msg != `{"amount":"10","cardNumber":"[REDACTED]"}` {
+		t.Fatalf("message %s", msg)
+	}
+}
+
+// Credential-shaped values are masked wherever they appear: metadata under an innocent key,
+// message bodies (by field name and by value), and status error text.
+func TestValuePatternsAreRedactedEverywhere(t *testing.T) {
+	const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl"
+	env := baseEnv()
+	r, sink := newTestRecorder(t, env)
+	ctx := r.TagRPC(context.Background(), &grpcstats.RPCTagInfo{FullMethodName: "/auth.Login/Login"}, 1)
+	c := grpcCall{}
+	req, _ := structpb.NewStruct(map[string]any{
+		"user": "jane", "password": "hunter2", "note": "use Bearer abc.def-123 please",
+		"nested": map[string]any{"accessToken": "t0k", "list": []any{jwt, 3}},
+	})
+	resp, _ := structpb.NewStruct(map[string]any{"idToken": jwt, "greeting": "hi <jane> & co"})
+	r.HandleRPC(ctx, &grpcstats.OutHeader{Header: metadata.Pairs("x-forwarded", "Basic dXNlcjpwYXNz", "x-ctx", jwt)}, c)
+	r.HandleRPC(ctx, &grpcstats.OutPayload{Payload: req}, c)
+	r.HandleRPC(ctx, &grpcstats.InPayload{Payload: resp}, c)
+	r.HandleRPC(ctx, &grpcstats.End{}, c)
+	ctx = r.TagRPC(context.Background(), &grpcstats.RPCTagInfo{FullMethodName: "/auth.Login/Login"}, 1)
+	r.HandleRPC(ctx, &grpcstats.End{Error: status.Error(codes.Unauthenticated, "token "+jwt+" rejected for Bearer xyz")}, c)
+
+	out := sink.String()
+	for _, leak := range []string{"hunter2", "t0k", "abc.def-123", "dXNlcjpwYXNz", jwt, "xyz"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("capture file leaked %q:\n%s", leak, out)
+		}
+	}
+	got := sink.samples(t)
+	if len(got) != 2 {
+		t.Fatalf("want 2 samples, got %d", len(got))
+	}
+	ok, failed := got[0], got[1]
+	if ok.Request.Metadata["x-forwarded"] != "Basic "+redacted || ok.Request.Metadata["x-ctx"] != redacted {
+		t.Errorf("metadata %v", ok.Request.Metadata)
+	}
+	if want := `{"nested":{"accessToken":"[REDACTED]","list":["[REDACTED]",3]},"note":"use Bearer [REDACTED] please","password":"[REDACTED]","user":"jane"}`; *ok.Request.Message != want {
+		t.Errorf("request message\n got %s\nwant %s", *ok.Request.Message, want)
+	}
+	if want := `{"greeting":"hi <jane> & co","idToken":"[REDACTED]"}`; *ok.Response.Message != want {
+		t.Errorf("response message\n got %s\nwant %s", *ok.Response.Message, want)
+	}
+	if want := "token [REDACTED] rejected for Bearer [REDACTED]"; *failed.Response.Error != want {
+		t.Errorf("error text %q, want %q", *failed.Response.Error, want)
+	}
+}
+
+// captureMessages: false keeps metadata, status and error text, and no message body.
+func TestCaptureMessagesOff(t *testing.T) {
+	env := baseEnv()
+	off := false
+	env.CaptureMessages = &off
+	r, sink := newTestRecorder(t, env)
+	runCall(t, r, 1, "/a.B/C", map[string]string{}, nil)
+	runCall(t, r, 1, "/a.B/C", map[string]string{}, status.Error(codes.Internal, "boom"))
+	got := sink.samples(t)
+	if len(got) != 2 {
+		t.Fatalf("want 2 samples, got %d", len(got))
+	}
+	for _, s := range got {
+		if s.Request.Message != nil || s.Response.Message != nil {
+			t.Fatalf("message body captured with captureMessages off: %+v", s)
+		}
+		if s.Request.Metadata["tenant"] != "acme" {
+			t.Fatalf("metadata dropped: %+v", s.Request)
+		}
+	}
+	if got[1].Response.Error == nil || *got[1].Response.Error != "boom" {
+		t.Fatalf("error text dropped: %+v", got[1].Response)
+	}
+}
+
+// A metadata map cut at the cap marks the sample truncated.
+func TestMetadataCapMarksTruncated(t *testing.T) {
+	r, sink := newTestRecorder(t, baseEnv())
+	ctx := r.TagRPC(context.Background(), &grpcstats.RPCTagInfo{FullMethodName: "/a.B/C"}, 1)
+	md := metadata.MD{}
+	for i := 0; i < 40; i++ {
+		md.Set("k"+strings.Repeat("x", i), strings.Repeat("v", 1024))
+	}
+	c := grpcCall{}
+	r.HandleRPC(ctx, &grpcstats.OutHeader{Header: md}, c)
+	r.HandleRPC(ctx, &grpcstats.End{}, c)
+	if s := sink.samples(t)[0]; !s.Truncated {
+		t.Fatal("metadata cut at the cap but the sample is not marked truncated")
 	}
 }

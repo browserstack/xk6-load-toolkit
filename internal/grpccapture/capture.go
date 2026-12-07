@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -95,27 +93,6 @@ func newRecorder(cfg config) *recorder {
 	}
 }
 
-// openCaptureFile opens the pre-created capture file for appending. It never creates the file,
-// never follows a symlink, and refuses anything but a regular file (a FIFO or device would
-// block or swallow writes): the caller creates the file, and only that file is trusted.
-// O_NONBLOCK keeps the open itself from blocking on a FIFO before the mode check runs.
-func openCaptureFile(path string) (io.Writer, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // path supplied by the caller
-	if err != nil {
-		return nil, err
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, fmt.Errorf("grpccapture: %s is not a regular file", path)
-	}
-	return f, nil
-}
-
 // full reports whether both caps are reached; a full recorder ignores every later call.
 func (r *recorder) full() bool {
 	r.mu.Lock()
@@ -182,9 +159,9 @@ type grpcCall struct {
 	tags func() map[string]string
 }
 
-// marshal renders a request / response message as protojson, cut at messageLimit. The bool
-// reports a cut.
-func marshal(payload any) (*string, bool) {
+// marshal renders a request / response message as protojson, redacted, then cut at
+// messageLimit. The bool reports a cut.
+func marshal(payload any, red redactor) (*string, bool) {
 	msg, ok := payload.(proto.Message)
 	if !ok {
 		v1, ok1 := payload.(protov1.Message)
@@ -197,7 +174,7 @@ func marshal(payload any) (*string, bool) {
 	if err != nil {
 		return nil, false
 	}
-	text, cut := truncateUTF8(string(b), messageLimit)
+	text, cut := truncateUTF8(string(red.message(b)), messageLimit)
 	return &text, cut
 }
 
@@ -218,24 +195,34 @@ func (r *recorder) finish(rec *call, callErr error, tags map[string]string) {
 		return
 	}
 
+	red := r.cfg.redact
 	rec.mu.Lock()
-	reqMsg, reqCut := marshal(rec.reqPayload)
+	reqMD, reqMDCut := red.metadata(rec.reqMD)
+	headers, headersCut := red.metadata(rec.respMD)
+	trailers, trailersCut := red.metadata(rec.trailer)
 	s := sample{
 		TS:        rec.begin.UnixMilli(),
 		Scenario:  scenario,
 		Name:      name,
 		Method:    rec.fullMethod,
 		Code:      code,
-		Request:   sampleRequest{Metadata: flattenMD(rec.reqMD), Message: reqMsg},
-		Response:  sampleResponse{Headers: flattenMD(rec.respMD), Trailers: flattenMD(rec.trailer)},
-		Truncated: reqCut,
+		Request:   sampleRequest{Metadata: reqMD},
+		Response:  sampleResponse{Headers: headers, Trailers: trailers},
+		Truncated: reqMDCut || headersCut || trailersCut,
+	}
+	if r.cfg.captureMessages {
+		reqMsg, reqCut := marshal(rec.reqPayload, red)
+		s.Request.Message = reqMsg
+		s.Truncated = s.Truncated || reqCut
 	}
 	if code == 0 {
-		respMsg, respCut := marshal(rec.respPayload)
-		s.Response.Message = respMsg
-		s.Truncated = s.Truncated || respCut
+		if r.cfg.captureMessages {
+			respMsg, respCut := marshal(rec.respPayload, red)
+			s.Response.Message = respMsg
+			s.Truncated = s.Truncated || respCut
+		}
 	} else {
-		text, cut := truncateUTF8(st.Message(), messageLimit)
+		text, cut := truncateUTF8(red.text(st.Message()), messageLimit)
 		s.Response.Error = &text
 		s.Truncated = s.Truncated || cut
 	}
@@ -324,64 +311,6 @@ func rowName(tags map[string]string, fullMethod string) string {
 		return url
 	}
 	return fullMethod
-}
-
-// redacted replaces the value of a credential-bearing metadata key in the capture file.
-const redacted = "[REDACTED]"
-
-// sensitiveParts and sensitiveSegments name metadata keys whose values are credentials. A key
-// matches when it contains a part anywhere, or has a segment (split on '-', '_' and '.') equal
-// to a segment entry. "auth" is a segment, not a part, so x-auth and x-auth-token match while
-// :authority and author do not. gRPC metadata keys are lowercase; a binary key's "-bin" suffix
-// is ignored, so authorization-bin matches like authorization.
-var (
-	sensitiveParts = [...]string{
-		"authorization", "cookie", "token", "secret", "password", "passwd", "credential",
-		"signature", "api-key", "apikey", "access-key", "accesskey", "private-key", "privatekey",
-		"session",
-	}
-	sensitiveSegments = [...]string{"auth"}
-)
-
-func sensitiveKey(k string) bool {
-	k = strings.TrimSuffix(strings.ToLower(k), "-bin")
-	for _, p := range sensitiveParts {
-		if strings.Contains(k, p) {
-			return true
-		}
-	}
-	for _, seg := range strings.FieldsFunc(k, func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
-		for _, s := range sensitiveSegments {
-			if seg == s {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// flattenMD renders metadata as name -> comma-joined values, capped at metadataLimit in total.
-// Keys are walked in sorted order so the same metadata always keeps the same entries at the cap.
-func flattenMD(md metadata.MD) map[string]string {
-	out := make(map[string]string, len(md))
-	keys := make([]string, 0, len(md))
-	for k := range md {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	size := 0
-	for _, k := range keys {
-		v := strings.Join(md[k], ", ")
-		if sensitiveKey(k) {
-			v = redacted
-		}
-		size += len(k) + len(v)
-		if size > metadataLimit {
-			break
-		}
-		out[k] = v
-	}
-	return out
 }
 
 // truncateUTF8 cuts s to at most limit bytes without splitting a rune.

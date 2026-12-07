@@ -29,5 +29,5 @@ func Register(cfg *Config) {
 	if cfg == nil {
 		return
 	}
-	k6capture.Register(handler{r: newRecorder(resolve(cfg))})
+	k6capture.Register(handler{r: newRecorder(resolveForRun(cfg))})
 }
