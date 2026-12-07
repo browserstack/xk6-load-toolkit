@@ -170,7 +170,7 @@ func TestGRPCPacerDoesNotChargeReflection(t *testing.T) {
 var errWouldWait = errors.New("would wait")
 
 // simulateGRPCOnlyRamp runs a gRPC-only script against a schedule on a fake 1ms clock: 80 VUs
-// ramped in over 5s (the runner's ramping-vus shape), each iteration connect({ reflect: true }),
+// ramped in over 5s (a k6 ramping-vus executor), each iteration connect({ reflect: true }),
 // two unary calls of 100ms, then sleep(1). It returns the unary calls started in each segment.
 func simulateGRPCOnlyRamp(t *testing.T, segs []Segment, pace func(context.Context, string) error, clk *fakeClock) []int {
 	t.Helper()
@@ -276,5 +276,68 @@ func TestGRPCOnlyRampTracksEveryStage(t *testing.T) {
 	// The control reproduces the run: holds at about 2/3 of the target.
 	if hold := float64(charged[3]) / 800; hold < 0.6 || hold > 0.72 {
 		t.Errorf("control: charging reflection delivered %.3f of the 80 rps hold, want about 2/3", hold)
+	}
+}
+
+// rootWithSchedule returns a module whose limiter is a schedule on the fake clock.
+func rootWithSchedule(t *testing.T, segs []Segment, clk *fakeClock) (*RootModule, *ScheduleLimiter) {
+	t.Helper()
+	l := newTestScheduleLimiter(t, segs, clk)
+	r := &RootModule{limiter: l}
+	r.once.Do(func() {}) // the limiter is already built
+	return r, l
+}
+
+// After the schedule's window ends (teardown(), graceful ramp-down) the rate is 0; gRPC calls go
+// through unpaced instead of waiting into their deadline. Before t0 they still wait.
+func TestGRPCPacerLetsCallsThroughAfterTheScheduleEnds(t *testing.T) {
+	clk := &fakeClock{t: testT0.Add(10*time.Second + time.Millisecond)}
+	r, l := rootWithSchedule(t, []Segment{{FromRps: 1, ToRps: 1, DurationSec: 10}}, clk)
+	l.EnableTrace()
+	l.sleep = func(context.Context, time.Duration) error {
+		t.Fatal("a call after the window waited")
+		return nil
+	}
+	pace := r.GRPCPacer()
+	for i := 0; i < 100; i++ {
+		if err := pace(context.Background(), unaryMethod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(l.Trace()); got != 0 {
+		t.Fatalf("calls after the window took %d grants, want 0", got)
+	}
+
+	// Before t0 a call waits for the window to open, then takes a grant.
+	clk.t = testT0.Add(-500 * time.Millisecond)
+	l.sleep = clk.sleep
+	if err := pace(context.Background(), unaryMethod); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(l.Trace()); got != 1 || clk.t.Before(testT0) {
+		t.Fatalf("pre-window call: %d grants at %v, want 1 at or after t0", got, clk.t.Sub(testT0))
+	}
+}
+
+// A call already waiting when the window ends is released without a grant, not held to its
+// deadline.
+func TestGRPCPacerReleasesAWaiterWhenTheScheduleEnds(t *testing.T) {
+	clk := &fakeClock{t: testT0.Add(8500 * time.Millisecond)}
+	r, l := rootWithSchedule(t, []Segment{{FromRps: 1, ToRps: 1, DurationSec: 10}}, clk)
+	l.EnableTrace()
+	pace := r.GRPCPacer()
+	if err := pace(context.Background(), unaryMethod); err != nil { // spends the last second's budget
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pace(ctx, unaryMethod); err != nil {
+		t.Fatalf("waiting call returned %v at the window's end, want nil", err)
+	}
+	if got := len(l.Trace()); got != 1 {
+		t.Fatalf("ledger has %d grants, want 1 (the waiter is released without one)", got)
+	}
+	if clk.t.Before(testT0.Add(10*time.Second)) || clk.t.After(testT0.Add(10*time.Second+scheduleMaxWait)) {
+		t.Fatalf("waiter released at %v, want within %v of the window's end", clk.t.Sub(testT0), scheduleMaxWait)
 	}
 }
