@@ -38,7 +38,9 @@ func init() {
 // gRPC calls unpaced), and the capture only when a grpcCapture section is present. With no
 // throughput section the pacer is not registered, so a bad section elsewhere never fails a gRPC
 // call (the sink output fails the run at startup for that) and each call pays one atomic load.
-// Without the hooks (a build without -tags k6patched) both are no-ops.
+// Without the hooks (a build without -tags k6patched) a grpcCapture section fails validation, so
+// the run does not start, and a throughput section paces HTTP only, with one warning on stderr
+// that gRPC calls are not paced.
 func registerGRPCHooks(thr *throughput.RootModule) {
 	if config.ThroughputPresent() {
 		thr.RegisterGRPCPacer()
@@ -59,5 +61,5 @@ func newSink(cfg *config.Config, loadErr error, params output.Params) (output.Ou
 	if cfg.Sink != nil && cfg.Sink.CheckFilter {
 		checks = tagfilter.NewCheckFilter(cfg.TagFilter, params.ScriptOptions.SystemTags)
 	}
-	return sink.New(cfg.Sink, checks), nil
+	return sink.New(cfg.Sink, checks, params.ScriptOptions.SystemTags), nil
 }

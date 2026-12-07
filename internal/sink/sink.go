@@ -144,13 +144,17 @@ func (noopSink) AddMetricSamples([]metrics.SampleContainer) {}
 
 // New builds the output for a validated sink section. A nil section gives an
 // output that accepts samples and writes nothing. checks is consulted only when
-// the section sets checkFilter; nil there means an inert policy.
-func New(cfg *Config, checks CheckFilter) output.Output {
+// the section sets checkFilter; nil there means an inert policy. systemTags are
+// the run's enabled system tags (nil means k6's defaults); they tell gRPC call
+// rows whether a call can be named at all.
+func New(cfg *Config, checks CheckFilter, systemTags *metrics.SystemTagSet) output.Output {
 	if cfg == nil {
 		logf("no sink configuration; no rows will be written")
 		return noopSink{}
 	}
-	return newSink(cfg, checks)
+	s := newSink(cfg, checks)
+	s.buffer.engine.grpc.setSystemTags(systemTags)
+	return s
 }
 
 func newSink(cfg *Config, checks CheckFilter) *sink {
@@ -461,7 +465,7 @@ func (s *sink) AddMetricSamples(sampleContainers []metrics.SampleContainer) {
 			if vuID != "" && grpc.isCall(metricName) {
 				ctx := s.getVUContext(vuID)
 				ctx.label = grpc.rowName(tags)
-				ctx.status = grpcStatusCode(tags)
+				ctx.status = grpc.statusCode(tags)
 			}
 
 			if checkMetric != "" && metricName == checkMetric {

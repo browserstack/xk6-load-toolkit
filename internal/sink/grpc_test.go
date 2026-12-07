@@ -178,6 +178,72 @@ func TestGRPC_MissingStatusIsNoStatusError(t *testing.T) {
 	}
 }
 
+func TestGRPC_MissingStatusIsConfigurable(t *testing.T) {
+	cfg := testSinkConfig()
+	withGRPC(cfg)
+	cfg.Correlation.GRPCMissingStatus = "UNSET"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	b := newMetricBuffer(newRowEngine(cfg), 0, time.Minute)
+	b.add(mkSample(metrics.NewRegistry(), grpcCall, callTags(map[string]string{"status": ""}), time.Now(), 5))
+	rows := decodeGRPCRows(t, drainNow(b))
+	if len(rows) != 1 || rows[0].Status != "UNSET" || rows[0].StatusMessage != "UNSET" || rows[0].ErrorCount != 1 {
+		t.Fatalf("rows = %+v, want one UNSET error row", rows)
+	}
+
+	bad := testSinkConfig()
+	bad.Correlation.GRPCMissingStatus = "UNSET"
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "grpcMissingStatus: requires") {
+		t.Fatalf("Validate() = %v, want grpcMissingStatus to require grpcCallMetric", err)
+	}
+}
+
+// When the run disables every system tag a call name comes from, no call can be
+// told apart from the reflection call: calls take a distinct unnamed label and a
+// CANCELLED call is kept as an error, not dropped as the reflection stream's.
+func TestGRPC_UnnamedCallsWhenNamingTagsAreDisabled(t *testing.T) {
+	b := newGRPCBuffer(t, 0)
+	st := metrics.NewSystemTagSet(metrics.TagStatus, metrics.TagScenario, metrics.TagVU, metrics.TagGroup)
+	b.engine.grpc.setSystemTags(st)
+	unnamed := callTags(map[string]string{"name": "", "url": "", "status": "1"})
+	b.add(mkSample(metrics.NewRegistry(), grpcCall, unnamed, time.Now(), 5))
+	rows := decodeGRPCRows(t, drainNow(b))
+	if len(rows) != 1 || rows[0].RequestName != grpcUnnamedName || rows[0].StatusMessage != "CANCELLED" || rows[0].ErrorCount != 1 {
+		t.Fatalf("rows = %+v, want one %s CANCELLED error row", rows, grpcUnnamedName)
+	}
+
+	// With k6's default system tags the reflection call's CANCELLED is still dropped.
+	b = newGRPCBuffer(t, 0)
+	b.engine.grpc.setSystemTags(&metrics.DefaultSystemTagSet)
+	b.add(mkSample(metrics.NewRegistry(), grpcCall, unnamed, time.Now(), 5))
+	if rows := drainNow(b); len(rows) != 0 {
+		t.Fatalf("reflection CANCELLED formed %d rows with default tags, want 0", len(rows))
+	}
+}
+
+// Key parts are escaped, not folded: values that differ only in "|" vs "_" (or
+// empty vs "unknown") stay in separate stream rows.
+func TestSanitizeKeyPartIsInjective(t *testing.T) {
+	vals := []string{"a|b", "a_b", `a\|b`, `a\\|b`, "", "unknown", `\-`, "a|", "a\\"}
+	seen := map[string]string{}
+	for _, v := range vals {
+		k := sanitizeKeyPart(v)
+		if prev, dup := seen[k]; dup {
+			t.Fatalf("sanitizeKeyPart(%q) == sanitizeKeyPart(%q) == %q", v, prev, k)
+		}
+		seen[k] = v
+	}
+	b := newGRPCBuffer(t, 0)
+	reg := metrics.NewRegistry()
+	at := time.UnixMilli(1_700_000_000_000)
+	b.add(mkSample(reg, grpcStreams, callTags(map[string]string{"name": "/s.S/a|b"}), at, 1))
+	b.add(mkSample(reg, grpcStreams, callTags(map[string]string{"name": "/s.S/a_b"}), at, 1))
+	if rows := drainNow(b); len(rows) != 2 {
+		t.Fatalf("stream rows = %d, want 2 (a|b and a_b are different streams)", len(rows))
+	}
+}
+
 func TestGRPC_RowName(t *testing.T) {
 	g := &grpcEngine{reflectionName: reflectionName}
 	cases := []struct {

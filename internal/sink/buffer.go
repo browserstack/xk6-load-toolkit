@@ -695,11 +695,21 @@ func buildCorrelationID(sample metrics.Sample, tags map[string]string) string {
 		strconv.FormatInt(sample.Time.UnixNano(), 10)
 }
 
+// keyPartEscaper escapes the key separator and the escape character itself, so
+// distinct values always give distinct key parts ("a|b" -> `a\|b`, "a_b" stays).
+var keyPartEscaper = strings.NewReplacer(`\`, `\\`, "|", `\|`)
+
+// emptyKeyPart stands for an empty value. Escaping never produces `\-`, so it
+// differs from every non-empty value, "unknown" included.
+const emptyKeyPart = `\-`
+
+// sanitizeKeyPart renders a value as one "|"-separated part of an internal map
+// key; distinct values always give distinct parts.
 func sanitizeKeyPart(value string) string {
 	if value == "" {
-		return "unknown"
+		return emptyKeyPart
 	}
-	return strings.ReplaceAll(value, "|", "_")
+	return keyPartEscaper.Replace(value)
 }
 
 func roundedInt64(v float64) int64 {

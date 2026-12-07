@@ -114,6 +114,9 @@ type CorrelationConfig struct {
 	// GRPCReflectionName names a gRPC call with no name, service/method or url
 	// tag; empty means defaultGRPCReflectionName.
 	GRPCReflectionName string `json:"grpcReflectionName,omitempty"`
+	// GRPCMissingStatus is the status of a gRPC call recorded without a status
+	// tag; empty means defaultGRPCMissingStatus.
+	GRPCMissingStatus string `json:"grpcMissingStatus,omitempty"`
 	// GRPCStreamBucket is the time bucket stream counters are summed in.
 	GRPCStreamBucket Duration `json:"grpcStreamBucket,omitempty"`
 }
@@ -387,6 +390,9 @@ func (s *Config) validateGRPC() error {
 	}
 	if c.GRPCReflectionName != "" && c.GRPCCallMetric == "" {
 		return errors.New("sink.correlation.grpcReflectionName: requires sink.correlation.grpcCallMetric")
+	}
+	if c.GRPCMissingStatus != "" && c.GRPCCallMetric == "" {
+		return errors.New("sink.correlation.grpcMissingStatus: requires sink.correlation.grpcCallMetric")
 	}
 	if c.GRPCStreamBucket != 0 && c.GRPCStreamMetrics == nil {
 		return errors.New("sink.correlation.grpcStreamBucket: requires sink.correlation.grpcStreamMetrics")

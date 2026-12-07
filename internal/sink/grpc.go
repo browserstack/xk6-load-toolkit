@@ -12,15 +12,21 @@ import (
 const (
 	// defaultGRPCReflectionName names a call with no name, service/method or url
 	// tag: k6's server-reflection call. A real method path starts with "/".
+	// Configurable as correlation.grpcReflectionName.
 	defaultGRPCReflectionName = "__grpc_reflection_connect__"
-	defaultGRPCStreamBucket   = 10 * time.Second
-	// grpcNoStatus is the status of a call recorded without a status tag. It is
-	// not a gRPC status name, so it never reads as UNKNOWN (2).
-	grpcNoStatus        = "NO_STATUS"
-	grpcStatusOK        = "0"
-	grpcStatusCancelled = "1"
-	protocolGRPC        = "grpc"
-	protocolGRPCStream  = "grpc_stream"
+	// grpcUnnamedName names every call when the run disables all the system tags
+	// a call name comes from (name, url, and method or service): no call can then
+	// be told apart from the reflection call, so none is named or dropped as one.
+	grpcUnnamedName         = "__grpc_unnamed__"
+	defaultGRPCStreamBucket = 10 * time.Second
+	// defaultGRPCMissingStatus is the status of a call recorded without a status
+	// tag. It is not a gRPC status name, so it never reads as UNKNOWN (2).
+	// Configurable as correlation.grpcMissingStatus.
+	defaultGRPCMissingStatus = "NO_STATUS"
+	grpcStatusOK             = "0"
+	grpcStatusCancelled      = "1"
+	protocolGRPC             = "grpc"
+	protocolGRPCStream       = "grpc_stream"
 )
 
 // grpcStatusNames maps gRPC status codes 0 to 16 to their enum names.
@@ -45,7 +51,11 @@ type grpcEngine struct {
 	callMetric     string
 	streamMetrics  map[string]grpcCounter
 	reflectionName string
-	bucket         time.Duration
+	missingStatus  string
+	// unnamed is set when the run's system tags leave every call without a name
+	// (see grpcUnnamedName).
+	unnamed bool
+	bucket  time.Duration
 	// keyTags / keyMeta are the tag and metadata keys the columns read; stream
 	// samples that differ on any of them are summed into separate rows.
 	keyTags []string
@@ -60,6 +70,7 @@ func newGRPCEngine(c *CorrelationConfig, cols columns) *grpcEngine {
 		callMetric:     c.GRPCCallMetric,
 		streamMetrics:  map[string]grpcCounter{},
 		reflectionName: nonEmpty(c.GRPCReflectionName, defaultGRPCReflectionName),
+		missingStatus:  nonEmpty(c.GRPCMissingStatus, defaultGRPCMissingStatus),
 		bucket:         c.GRPCStreamBucket.or(defaultGRPCStreamBucket),
 	}
 	if s := c.GRPCStreamMetrics; s != nil {
@@ -117,8 +128,19 @@ func (g *grpcEngine) isCall(name string) bool {
 	return g != nil && name != "" && name == g.callMetric
 }
 
+// setSystemTags records whether the run's enabled system tags can name a call.
+// nil means k6's defaults, which do.
+func (g *grpcEngine) setSystemTags(st *metrics.SystemTagSet) {
+	if g == nil || st == nil {
+		return
+	}
+	g.unnamed = !st.Has(metrics.TagName) && !st.Has(metrics.TagURL) &&
+		!(st.Has(metrics.TagService) && st.Has(metrics.TagMethod))
+}
+
 // rowName is the name tag, else /<service>/<method>, else the path part of the
-// url tag (k6 writes host:port/package.Service/Method), else the reflection name.
+// url tag (k6 writes host:port/package.Service/Method), else the reflection name
+// (grpcUnnamedName when the system tags name no call).
 func (g *grpcEngine) rowName(tags map[string]string) string {
 	if name := tags["name"]; name != "" {
 		return name
@@ -132,12 +154,15 @@ func (g *grpcEngine) rowName(tags map[string]string) string {
 		}
 		return url
 	}
+	if g.unnamed {
+		return grpcUnnamedName
+	}
 	return g.reflectionName
 }
 
-// grpcStatusCode is the status tag, or grpcNoStatus when it is absent.
-func grpcStatusCode(tags map[string]string) string {
-	return nonEmpty(tags["status"], grpcNoStatus)
+// statusCode is the status tag, or the missing-status value when it is absent.
+func (g *grpcEngine) statusCode(tags map[string]string) string {
+	return nonEmpty(tags["status"], g.missingStatus)
 }
 
 // grpcStatusMessage is the enum name of a status code, or the code itself when
@@ -155,8 +180,11 @@ func grpcStatusMessage(code string) string {
 // stream when connect() returns, so that CANCELLED is not a call; native k6
 // reports a successful lookup with no call sample at all. Every other
 // reflection status is kept, and a named call ending CANCELLED stays an error.
+// When the system tags name no call, nothing is dropped: a real call's CANCELLED
+// cannot be told apart from the reflection call's.
 func (g *grpcEngine) dropsCall(metricName string, tags map[string]string) bool {
-	return g.isCall(metricName) && tags["status"] == grpcStatusCancelled && g.rowName(tags) == g.reflectionName
+	return g.isCall(metricName) && !g.unnamed && tags["status"] == grpcStatusCancelled &&
+		g.rowName(tags) == g.reflectionName
 }
 
 // streamKey groups stream samples by time bucket, row name and every tag and
@@ -206,7 +234,7 @@ func (b *metricBuffer) addGRPC(sample metrics.Sample, metricName string) {
 		}
 		v := rowView{
 			tags: tags, meta: meta, corr: e.corr, timestamp: ts, duration: elapsed,
-			proto: protocolGRPC, grpcName: g.rowName(tags), grpcCode: grpcStatusCode(tags),
+			proto: protocolGRPC, grpcName: g.rowName(tags), grpcCode: g.statusCode(tags),
 		}
 		b.grpcRows = append(b.grpcRows, e.columns.appendRow(nil, &v))
 		return
