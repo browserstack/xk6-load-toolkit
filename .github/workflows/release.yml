@@ -45,19 +45,29 @@ jobs:
           commit="$(git rev-parse --verify "refs/tags/${TAG}^{commit}")"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           # Build with the recipe the tag itself carries. Tags made before
-          # builder.Dockerfile existed use this ref's copy.
+          # builder.Dockerfile existed use this workflow's copy, and the release
+          # notes then link the recipe and SOURCE.md at this workflow's commit.
           mkdir -p "$RUNNER_TEMP/ctx"
-          git show "${commit}:builder.Dockerfile" > "$RUNNER_TEMP/ctx/builder.Dockerfile" 2>/dev/null \
-            || cp builder.Dockerfile "$RUNNER_TEMP/ctx/builder.Dockerfile"
+          if git show "${commit}:builder.Dockerfile" > "$RUNNER_TEMP/ctx/builder.Dockerfile" 2>/dev/null; then
+            echo "recipe_ref=$TAG" >> "$GITHUB_OUTPUT"
+          else
+            cp builder.Dockerfile "$RUNNER_TEMP/ctx/builder.Dockerfile"
+            echo "recipe_ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Reference build, both architectures
         env:
           COMMIT: ${{ steps.tag.outputs.commit }}
         run: |
+          rm -rf assets
           for arch in amd64 arm64; do
             docker build -f "$RUNNER_TEMP/ctx/builder.Dockerfile" --target release-assets \
               --build-arg TOOLKIT_COMMIT="$COMMIT" --build-arg TOOLKIT_TAG="$TAG" --build-arg ARCH="$arch" \
               --output type=local,dest=assets "$RUNNER_TEMP/ctx"
+          done
+          # Publish all four records or none: a partial set must never reach the release.
+          for f in build-info-amd64.json build-info-arm64.json go-version-m-amd64.txt go-version-m-arm64.txt; do
+            [ -s "assets/$f" ] || { echo "missing release record: $f" >&2; exit 1; }
           done
           (cd assets && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
           jq -r '"\(.arch): \(.sha256)  \(.commit)  \(.toolkitDir)"' assets/build-info-*.json
@@ -65,9 +75,11 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          RECIPE_REF: ${{ steps.tag.outputs.recipe_ref }}
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
+            src="https://github.com/${GH_REPO}/blob/${RECIPE_REF}"
             gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes \
-              --notes "Corresponding source and build recipe: [SOURCE.md at $TAG](https://github.com/${GH_REPO}/blob/${TAG}/SOURCE.md). The attached build-info-<arch>.json and go-version-m-<arch>.txt describe the binary built from this tag."
+              --notes "Corresponding source and build recipe: [SOURCE.md](${src}/SOURCE.md) and [builder.Dockerfile](${src}/builder.Dockerfile). The attached build-info-<arch>.json and go-version-m-<arch>.txt are the records of the reference build of this tag; a build of the same commit in the same directory (toolkitDir) produces the same binary."
           fi
           gh release upload "$TAG" assets/* --clobber

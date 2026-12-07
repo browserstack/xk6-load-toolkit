@@ -11,15 +11,18 @@ on:
 permissions:
   contents: write
 
-# One run at a time, so two pushes never compute the same next number.
-concurrency:
-  group: tag-main
-  cancel-in-progress: false
-
 jobs:
   tag:
     # A manual run from another branch must not tag that branch's commit.
     if: github.ref == 'refs/heads/main'
+    # One tag job at a time, so two pushes never compute the same next number.
+    # Job-level, not workflow-level: the lock must cover only these few seconds.
+    # Held through the release builds (minutes), a third merge in that window
+    # would cancel the pending second run, and its commit would never be tagged.
+    # release.yml has its own per-tag group.
+    concurrency:
+      group: tag-main
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}

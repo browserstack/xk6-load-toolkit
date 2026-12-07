@@ -14,7 +14,11 @@ was built from** is the source listing for that binary.
 
 Every commit on `main` gets a release tag, `vX.Y.Z`
 (`.github/workflows/tag-main.yml`), and a GitHub release
-(`.github/workflows/release.yml`). A binary is identified by its release tag.
+(`.github/workflows/release.yml`). The tag names a source and its reference
+build. Any build of that tag's commit with the pins below, checked out to the
+same directory (`toolkitDir`), is byte-identical to the reference build, so its
+`sha256` equals the one the release records. A binary's builder states which tag
+it was built from, and which directory, for that check to apply.
 
 People who use the binary over a network never receive it, so each release
 publishes what would otherwise only be readable from the binary. For each
@@ -116,9 +120,14 @@ All in this repository at the same commit:
    docker build -f builder.Dockerfile --target release-assets \
      --build-arg TOOLKIT_COMMIT=<commit> \
      --build-arg TOOLKIT_DIR=<toolkitDir> \
+     --build-arg TOOLKIT_TAG=<tag> \
      --build-arg ARCH=<arch> \
-     --output type=local,dest=rebuild .
+     --output type=local,dest=rebuild "$(mktemp -d)"
    ```
+
+   The stage clones this repository itself, so the build context is an empty
+   directory. `TOOLKIT_TAG` only fills the `tag` field, so the rebuilt
+   `build-info-<arch>.json` reads the same as the release's.
 
 3. Compare. The `sha256` in `rebuild/build-info-<arch>.json` should equal the
    release's, and `rebuild/go-version-m-<arch>.txt` should match the release's

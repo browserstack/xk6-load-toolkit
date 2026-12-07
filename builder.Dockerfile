@@ -6,7 +6,8 @@
 #
 #   docker build -f builder.Dockerfile --target release-assets \
 #     --build-arg TOOLKIT_COMMIT=<commit> --build-arg TOOLKIT_DIR=<dir> \
-#     --build-arg ARCH=amd64|arm64 --output type=local,dest=out .
+#     --build-arg TOOLKIT_TAG=<tag> --build-arg ARCH=amd64|arm64 \
+#     --output type=local,dest=out "$(mktemp -d)"   # empty context: the stage clones the repo
 #
 # The Go image digest and the xk6 version are the pins SOURCE.md lists under
 # "Build tools"; scripts/check-source-md.sh fails when they disagree.
