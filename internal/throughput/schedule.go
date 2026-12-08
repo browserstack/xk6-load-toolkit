@@ -5,6 +5,16 @@ package throughput
 // granted in (t-1s, t] are at most floor(W(t)), where W(t) = A(t) - A(t-1s) and
 // A is the integral of the schedule.
 //
+// One exception, for gRPC only: past the window (t >= t0 + total) W is 0, and a
+// gRPC call made there (teardown(), k6's graceful stop) is granted against the
+// schedule's tail rate instead (schedule.tail, acquireGRPC), so it does not wait
+// into its deadline for a rate that never returns. For t past the window the
+// contract is then: gRPC grants in (t-1s, t] are at most tail, and tail is at
+// most the peak. HTTP keeps the strict contract: an HTTP request past the window
+// is never granted and waits until its context ends. teardown() therefore sees
+// different behaviour per protocol: its gRPC calls run, paced; its HTTP requests
+// through the throughput module do not.
+//
 // The grant rule is "window-min": grant at t iff
 // count(t-1s, t] + n <= L(t) = floor(min over s in [t, t+1s] of W(s) + eps).
 // Looking one second ahead is what makes it sufficient: every grant still in
@@ -49,6 +59,9 @@ type schedule struct {
 	bNs     []int64 // breakpoints: bNs[0] = 0, bNs[len(segs)] = total
 	totalNs int64
 	peak    int
+	// tail is the per-second ceiling gRPC calls are paced at once the window is over: the last
+	// non-zero rate the schedule reaches (tailRate).
+	tail int
 }
 
 func newSchedule(segs []Segment) schedule {
@@ -58,7 +71,25 @@ func newSchedule(segs []Segment) schedule {
 		s.peak = max(s.peak, sg.FromRps, sg.ToRps)
 	}
 	s.totalNs = s.bNs[len(segs)]
+	s.tail = tailRate(segs, s.peak)
 	return s
+}
+
+// tailRate is the last non-zero rate a schedule reaches: the last segment's end rate, or, when
+// the schedule ramps down to 0, the rate that ramp-down started from (walking back over any
+// trailing segments at 0). So a schedule ending 200 -> 50 (hold) -> 0 has tail 50, the rate the
+// run settled at, not the earlier peak of 200. peak, which the caller has checked is >= 1, is
+// the fallback and is never exceeded.
+func tailRate(segs []Segment, peak int) int {
+	for i := len(segs) - 1; i >= 0; i-- {
+		if segs[i].ToRps >= 1 {
+			return segs[i].ToRps
+		}
+		if segs[i].FromRps >= 1 {
+			return segs[i].FromRps
+		}
+	}
+	return peak
 }
 
 // seg is the index of the segment holding ns, or -1 outside [0, total).
@@ -204,29 +235,81 @@ func (l *ScheduleLimiter) AcquireN(ctx context.Context, n int) error {
 
 // AcquireUpTo blocks until at least one grant is free, then takes
 // g = min(n, L(t) - count) grants at one instant and returns g.
+//
+// Once the schedule's window is over L is 0 for good, so the caller waits until its context
+// ends, as before; but it waits without the turn, so a gRPC call (acquireGRPC) queued behind it
+// is not held to its deadline. A holder that sees the window end gives the turn up the same way.
 func (l *ScheduleLimiter) AcquireUpTo(ctx context.Context, n int) (int, error) {
 	if n < 1 {
 		return 0, nil
+	}
+	if l.ended() {
+		return 0, l.waitDone(ctx)
 	}
 	select {
 	case l.turn <- struct{}{}:
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
-	defer func() { <-l.turn }()
 	for {
-		g, wait := l.tryGrantUpTo(n)
+		g, wait := l.tryGrantUpTo(n, false)
 		if g > 0 {
+			<-l.turn
 			return g, nil
 		}
+		if l.ended() {
+			<-l.turn
+			return 0, l.waitDone(ctx)
+		}
 		if err := l.doSleep(ctx, wait); err != nil {
+			<-l.turn
 			return 0, err
 		}
 	}
 }
 
-// tryGrantUpTo grants min(n, free) at now, or returns 0 and how long to wait.
-func (l *ScheduleLimiter) tryGrantUpTo(n int) (int, time.Duration) {
+// waitDone blocks, without the turn, until ctx ends and returns its error.
+func (l *ScheduleLimiter) waitDone(ctx context.Context) error {
+	for {
+		if err := l.doSleep(ctx, Window); err != nil {
+			return err
+		}
+	}
+}
+
+// ended reports whether the schedule's window (t0 + total) is over.
+func (l *ScheduleLimiter) ended() bool {
+	return l.timeNow().Sub(l.t0).Nanoseconds() >= l.sched.totalNs
+}
+
+// acquireGRPC is Acquire for a gRPC call. Inside the window it is Acquire. Once the window is
+// over (teardown(), k6's graceful stop or ramp-down) the schedule's rate is 0, and waiting for it
+// would only run the call into its deadline; letting calls through unpaced instead let a
+// constant-VU script with no sleep send as fast as it could at the target. So after the window
+// gRPC calls are paced at the schedule's tail rate: a rolling one-second ceiling of the last
+// non-zero rate the schedule reaches (tailRate), never more than the configured peak. A call already waiting when the window ends moves to that ceiling. k6 gives the pacer no
+// way to tell teardown() from a VU's iteration, so teardown is paced the same way.
+func (l *ScheduleLimiter) acquireGRPC(ctx context.Context) error {
+	select {
+	case l.turn <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-l.turn }()
+	for {
+		g, wait := l.tryGrantUpTo(1, true)
+		if g > 0 {
+			return nil
+		}
+		if err := l.doSleep(ctx, wait); err != nil {
+			return err
+		}
+	}
+}
+
+// tryGrantUpTo grants min(n, free) at now, or returns 0 and how long to wait. With tail, a
+// time past the window is bounded by the schedule's tail rate instead of 0 (gRPC only).
+func (l *ScheduleLimiter) tryGrantUpTo(n int, tail bool) (int, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -238,7 +321,14 @@ func (l *ScheduleLimiter) tryGrantUpTo(n int) (int, time.Duration) {
 	}
 	l.ring = l.ring[i:]
 
-	if free := l.sched.limit(now.Sub(l.t0).Nanoseconds()) - len(l.ring); free >= 1 {
+	ns := now.Sub(l.t0).Nanoseconds()
+	var limit int
+	if tail && ns >= l.sched.totalNs {
+		limit = l.sched.tail
+	} else {
+		limit = l.sched.limit(ns)
+	}
+	if free := limit - len(l.ring); free >= 1 {
 		g := min(n, free)
 		for j := 0; j < g; j++ {
 			l.record(now)
