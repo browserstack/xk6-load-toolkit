@@ -96,11 +96,16 @@ while it waits fails with `DEADLINE_EXCEEDED` and is recorded as a failed call.
 With a `schedule`, a gRPC call made after the schedule's window has ended (in
 `teardown()`, or during k6's graceful stop or ramp-down) is paced at the
 schedule's tail rate, at most that many calls in any one second: the last
-stage's end rate, or `peakRps` when the schedule ends at 0. The schedule's own
-rate is 0 there, so waiting for it would only run the call into its deadline.
-A call already waiting when the window ends moves to the tail rate, and an HTTP
-request waiting past the window does not hold gRPC calls behind it. Calls
-before `t0Ms` wait for the window to open.
+non-zero rate the schedule reaches (the last stage's end rate, or, when the
+schedule ramps down to 0, the rate that ramp-down started from), never more than
+`peakRps`. The schedule's own rate is 0 there, so waiting for it would only run
+the call into its deadline. This is the one exception to the schedule's ceiling,
+and it is gRPC only: an HTTP request through the throughput module past the
+window is never granted and waits until its context ends, so `teardown()` runs
+its gRPC calls (paced) but not its paced HTTP requests. A call already waiting
+when the window ends moves to the tail rate, and an HTTP request waiting past
+the window does not hold gRPC calls behind it. Calls before `t0Ms` wait for the
+window to open.
 
 ### `tagFilter`
 

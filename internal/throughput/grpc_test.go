@@ -299,7 +299,8 @@ func TestGRPCPacerPacesCallsAtTheTailRateAfterTheScheduleEnds(t *testing.T) {
 		tail int
 	}{
 		{"ends on a hold: the last rate", []Segment{{FromRps: 10, ToRps: 10, DurationSec: 5}, {FromRps: 5, ToRps: 5, DurationSec: 5}}, 5},
-		{"ends at 0: the peak", []Segment{{FromRps: 0, ToRps: 8, DurationSec: 5}, {FromRps: 8, ToRps: 0, DurationSec: 5}}, 8},
+		{"ramps down to 0: the rate the ramp-down started from", []Segment{{FromRps: 0, ToRps: 8, DurationSec: 5}, {FromRps: 8, ToRps: 0, DurationSec: 5}}, 8},
+		{"settles below the peak, then ramps down to 0: the settled rate, not the peak", []Segment{{FromRps: 20, ToRps: 20, DurationSec: 3}, {FromRps: 20, ToRps: 4, DurationSec: 3}, {FromRps: 4, ToRps: 0, DurationSec: 2}, {FromRps: 0, ToRps: 0, DurationSec: 2}}, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clk := &fakeClock{t: testT0.Add(10*time.Second + time.Millisecond)}

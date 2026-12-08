@@ -5,6 +5,16 @@ package throughput
 // granted in (t-1s, t] are at most floor(W(t)), where W(t) = A(t) - A(t-1s) and
 // A is the integral of the schedule.
 //
+// One exception, for gRPC only: past the window (t >= t0 + total) W is 0, and a
+// gRPC call made there (teardown(), k6's graceful stop) is granted against the
+// schedule's tail rate instead (schedule.tail, acquireGRPC), so it does not wait
+// into its deadline for a rate that never returns. For t past the window the
+// contract is then: gRPC grants in (t-1s, t] are at most tail, and tail is at
+// most the peak. HTTP keeps the strict contract: an HTTP request past the window
+// is never granted and waits until its context ends. teardown() therefore sees
+// different behaviour per protocol: its gRPC calls run, paced; its HTTP requests
+// through the throughput module do not.
+//
 // The grant rule is "window-min": grant at t iff
 // count(t-1s, t] + n <= L(t) = floor(min over s in [t, t+1s] of W(s) + eps).
 // Looking one second ahead is what makes it sufficient: every grant still in
@@ -50,7 +60,7 @@ type schedule struct {
 	totalNs int64
 	peak    int
 	// tail is the per-second ceiling gRPC calls are paced at once the window is over: the last
-	// segment's end rate, or the peak when the schedule ends at 0.
+	// non-zero rate the schedule reaches (tailRate).
 	tail int
 }
 
@@ -61,11 +71,25 @@ func newSchedule(segs []Segment) schedule {
 		s.peak = max(s.peak, sg.FromRps, sg.ToRps)
 	}
 	s.totalNs = s.bNs[len(segs)]
-	s.tail = s.peak
-	if last := segs[len(segs)-1].ToRps; last >= 1 {
-		s.tail = last
-	}
+	s.tail = tailRate(segs, s.peak)
 	return s
+}
+
+// tailRate is the last non-zero rate a schedule reaches: the last segment's end rate, or, when
+// the schedule ramps down to 0, the rate that ramp-down started from (walking back over any
+// trailing segments at 0). So a schedule ending 200 -> 50 (hold) -> 0 has tail 50, the rate the
+// run settled at, not the earlier peak of 200. peak, which the caller has checked is >= 1, is
+// the fallback and is never exceeded.
+func tailRate(segs []Segment, peak int) int {
+	for i := len(segs) - 1; i >= 0; i-- {
+		if segs[i].ToRps >= 1 {
+			return segs[i].ToRps
+		}
+		if segs[i].FromRps >= 1 {
+			return segs[i].FromRps
+		}
+	}
+	return peak
 }
 
 // seg is the index of the segment holding ns, or -1 outside [0, total).
@@ -263,8 +287,7 @@ func (l *ScheduleLimiter) ended() bool {
 // would only run the call into its deadline; letting calls through unpaced instead let a
 // constant-VU script with no sleep send as fast as it could at the target. So after the window
 // gRPC calls are paced at the schedule's tail rate: a rolling one-second ceiling of the last
-// segment's end rate, or of the peak when the schedule ends at 0, never more than the configured
-// peak. A call already waiting when the window ends moves to that ceiling. k6 gives the pacer no
+// non-zero rate the schedule reaches (tailRate), never more than the configured peak. A call already waiting when the window ends moves to that ceiling. k6 gives the pacer no
 // way to tell teardown() from a VU's iteration, so teardown is paced the same way.
 func (l *ScheduleLimiter) acquireGRPC(ctx context.Context) error {
 	select {
