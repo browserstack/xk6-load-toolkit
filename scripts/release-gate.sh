@@ -6,10 +6,7 @@
 #   scripts/release-gate.sh --buildinfo <file> --arch ...   (pre-captured `go version -m` output)
 #
 # Fails unless: GOOS=linux, GOARCH=<arch> and CGO_ENABLED=0; go.k6.io/k6/v2 is
-# linked at the manifest's k6Version, not replaced, or, when the manifest lists
-# k6Patches, replaced by exactly the patched copy build.sh makes and built with
-# -tags k6patched; every
-# "version" entry is linked at exactly
+# linked at the manifest's k6Version; every "version" entry is linked at exactly
 # that version and not replaced; every "repoPath" entry is linked; and no other
 # xk6-* module is linked, except ones k6 itself requires (read from k6's go.mod
 # via `go mod download`, or from --k6-gomod).
@@ -42,11 +39,11 @@ errors=0
 fail() { echo "release-gate: FAIL: $*" >&2; errors=$((errors + 1)); }
 
 setting() { printf '%s\n' "$info" | awk -F'\t' -v k="$1" '$2 == "build" && index($3, k "=") == 1 { print substr($3, length(k) + 2) }'; }
-# "<module> <version> <replaced:0|1> [<replacement path>]" for every linked dependency.
+# "<module> <version> <replaced:0|1>" for every linked dependency.
 deps="$(printf '%s\n' "$info" | awk -F'\t' '
-  $2 == "dep" { if (m != "") print m, v, r, p; m = $3; v = $4; r = 0; p = ""; next }
-  $2 == "=>"  { r = 1; p = $3; next }
-  END { if (m != "") print m, v, r, p }' | sed 's/ $//')"
+  $2 == "dep" { if (m != "") print m, v, r; m = $3; v = $4; r = 0; next }
+  $2 == "=>"  { r = 1; next }
+  END { if (m != "") print m, v, r }')"
 dep_line() { printf '%s\n' "$deps" | awk -v m="$1" '$1 == m { print; exit }'; }
 
 [[ "$(setting GOOS)" == "linux" ]] || fail "GOOS is '$(setting GOOS)', want linux"
@@ -56,19 +53,7 @@ dep_line() { printf '%s\n' "$deps" | awk -v m="$1" '$1 == m { print; exit }'; }
 k6_want="$(jq -r '.k6Version // ""' "$MANIFEST")"
 k6_line="$(dep_line go.k6.io/k6/v2)"
 [[ -n "$k6_want" ]] || fail "manifest has no k6Version"
-k6_patches="$(jq -r '(.k6Patches // []) | length' "$MANIFEST")"
-if [[ "$k6_patches" -gt 0 ]]; then
-  # build.sh's fixed patch directory (see build.sh, k6Patches).
-  k6_patched_dir="/tmp/xk6-load-toolkit/k6-${k6_want}-patched"
-  [[ "$k6_line" == "go.k6.io/k6/v2 $k6_want 1 $k6_patched_dir" ]] ||
-    fail "go.k6.io/k6/v2 linked as '${k6_line:-<missing>}', want $k6_want replaced by $k6_patched_dir (k6Patches)"
-  # Without the tag the code that uses the patched k6's hooks compiles to no-ops (capture and
-  # gRPC pacing silently off), so a patched binary must carry it.
-  [[ ",$(setting -tags)," == *",k6patched,"* ]] ||
-    fail "built without -tags k6patched (got '$(setting -tags)'); the gRPC hook code would be left out"
-else
-  [[ "$k6_line" == "go.k6.io/k6/v2 $k6_want 0" ]] || fail "go.k6.io/k6/v2 linked as '${k6_line:-<missing>}', want $k6_want (not replaced)"
-fi
+[[ "$k6_line" == "go.k6.io/k6/v2 $k6_want 0" ]] || fail "go.k6.io/k6/v2 linked as '${k6_line:-<missing>}', want $k6_want (not replaced)"
 
 if [[ -z "$K6_GOMOD" && -n "$k6_want" ]]; then
   K6_GOMOD="$(go mod download -json "go.k6.io/k6/v2@$k6_want" | jq -r '.GoMod // ""')" || true

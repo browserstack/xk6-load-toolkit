@@ -42,20 +42,8 @@ assets at `https://github.com/browserstack/xk6-load-toolkit/releases/tag/<tag>`.
 
 | Component | Go module | Version | Commit | Licence | Source |
 |---|---|---|---|---|---|
-| k6 | `go.k6.io/k6/v2` | v2.2.0 | `00a9a1b7f552d6bb4337278b10ae25aac0f4e666` | AGPL-3.0 | <https://github.com/grafana/k6/tree/v2.2.0>, with the patches below |
+| k6 | `go.k6.io/k6/v2` | v2.2.0 | `00a9a1b7f552d6bb4337278b10ae25aac0f4e666` | AGPL-3.0 | <https://github.com/grafana/k6/tree/v2.2.0> |
 | xk6-load-toolkit | `github.com/browserstack/xk6-load-toolkit` | the release tag, `vX.Y.Z` | the `commit` in the release's `build-info-<arch>.json` | AGPL-3.0 | <https://github.com/browserstack/xk6-load-toolkit/tree/<tag>> |
-
-### k6 patches (`k6Patches` in `extensions.json`)
-
-The binary links k6 with these patches applied, in this order, by `build.sh`
-(`git apply` on the pinned k6 source, then `xk6 build --replace`). Both files
-are in this repository, so the patched k6 source is the k6 commit above plus
-these files.
-
-| Patch | What it changes |
-|---|---|
-| [`patches/k6-grpc-deadline.patch`](patches/k6-grpc-deadline.patch) | Pushes a finished gRPC call's `grpc_req_duration` sample against the VU context instead of the call's own, so calls that end with `DEADLINE_EXCEEDED` are recorded (stock k6 drops them, because the deadline cancels the call's context). |
-| [`patches/k6-grpc-capture.patch`](patches/k6-grpc-capture.patch) | Adds the `lib/netext/grpccapture` package: a hook an extension can register to observe every gRPC call's stats (used by the `grpcCapture` capability) and a pacer called with the method name before each unary call and stream open (used by the throughput limiter). A pacer error that is the call's context ending fails that call; any other pacer error aborts the test run through k6's test-run context (exit code 104). With nothing registered each call pays one atomic load. The patch carries its own test (`internal/lib/netext/grpcext/pace_test.go`). |
 
 ### Third-party extensions (15, pinned in `extensions.json`)
 
@@ -111,10 +99,9 @@ All in this repository at the same commit:
 
 | File | Role |
 |---|---|
-| [`extensions.json`](extensions.json) | The manifest: the k6 version, the k6 patches and every extension with its pinned version. |
-| [`build.sh`](build.sh) | Applies the k6 patches to a copy of the pinned k6 source at `/tmp/xk6-load-toolkit/k6-<version>-patched`, turns the manifest into `xk6 build --k6-version … --with <module>@<version> … --replace go.k6.io/k6/v2=<that directory> --build-flags -trimpath --build-flags "-ldflags=-s -w" --build-flags -tags=k6patched` and runs it with CGO off. |
-| [`patches/`](patches) | The k6 patches listed above. |
-| [`scripts/release-gate.sh`](scripts/release-gate.sh) | Reads the binary's `go version -m` output and fails unless every pin above is linked at exactly its version, and k6 is replaced by exactly the patched copy. |
+| [`extensions.json`](extensions.json) | The manifest: the k6 version and every extension with its pinned version. |
+| [`build.sh`](build.sh) | Turns the manifest into `xk6 build --k6-version … --with <module>@<version> …` and runs it with CGO off. |
+| [`scripts/release-gate.sh`](scripts/release-gate.sh) | Reads the binary's `go version -m` output and fails unless every pin above is linked at exactly its version. |
 | [`builder.Dockerfile`](builder.Dockerfile) | The reference build: the pinned Go image and xk6, the checkout of a given commit into a given directory, `build.sh`, the release gate, and the `build-info-<arch>.json` and `go-version-m-<arch>.txt` records. |
 | [`.github/workflows/release.yml`](.github/workflows/release.yml) | Runs `builder.Dockerfile` for both architectures at each release tag and attaches its records to the GitHub release. |
 | This file | The toolchain pins and the component list. |
@@ -150,8 +137,8 @@ All in this repository at the same commit:
 
 ## Keeping this file current
 
-A change to `extensions.json`, to a file in `patches/`, to the Go image or
-`go-version`, or to the xk6 version must update this file in the same commit, so that this file at any
+A change to `extensions.json`, to the Go image or `go-version`, or to the xk6
+version must update this file in the same commit, so that this file at any
 commit describes the binaries built from that commit. `builder.Dockerfile`
 carries the same Go image and xk6 pins; `scripts/check-source-md.sh` fails when
 any of them disagree.

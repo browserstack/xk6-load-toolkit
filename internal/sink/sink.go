@@ -53,8 +53,8 @@ const (
 	httpReqsMetric           = "http_reqs"
 )
 
-// vuReqContext holds one VU's most recent request (or gRPC call) label and
-// status, so a check sample can be attributed to the request it followed.
+// vuReqContext holds one VU's most recent request label and status, so a check
+// sample can be attributed to the request it followed.
 type vuReqContext struct {
 	label  string
 	status string
@@ -144,17 +144,13 @@ func (noopSink) AddMetricSamples([]metrics.SampleContainer) {}
 
 // New builds the output for a validated sink section. A nil section gives an
 // output that accepts samples and writes nothing. checks is consulted only when
-// the section sets checkFilter; nil there means an inert policy. systemTags are
-// the run's enabled system tags (nil means k6's defaults); they tell gRPC call
-// rows whether a call can be named at all.
-func New(cfg *Config, checks CheckFilter, systemTags *metrics.SystemTagSet) output.Output {
+// the section sets checkFilter; nil there means an inert policy.
+func New(cfg *Config, checks CheckFilter) output.Output {
 	if cfg == nil {
 		logf("no sink configuration; no rows will be written")
 		return noopSink{}
 	}
-	s := newSink(cfg, checks)
-	s.buffer.engine.grpc.setSystemTags(systemTags)
-	return s
+	return newSink(cfg, checks)
 }
 
 func newSink(cfg *Config, checks CheckFilter) *sink {
@@ -395,9 +391,6 @@ func (s *sink) isDataMetric(name string) bool {
 	if name == s.cfg.Correlation.CheckMetric && name != "" {
 		return true
 	}
-	if s.buffer.engine.grpc.isRowMetric(name) {
-		return true
-	}
 	for _, prefix := range s.dataPrefixes {
 		if strings.HasPrefix(name, prefix) {
 			return true
@@ -408,7 +401,6 @@ func (s *sink) isDataMetric(name string) bool {
 
 func (s *sink) AddMetricSamples(sampleContainers []metrics.SampleContainer) {
 	checkMetric := s.cfg.Correlation.CheckMetric
-	grpc := s.buffer.engine.grpc
 	for _, container := range sampleContainers {
 		for _, sample := range container.GetSamples() {
 			// Every sample but an exempt metric's counts against the budget;
@@ -426,11 +418,6 @@ func (s *sink) AddMetricSamples(sampleContainers []metrics.SampleContainer) {
 				continue
 			}
 			tags := extractTags(sample)
-			// The reflection call's CANCELLED is not a call: it forms no row,
-			// marks no data and labels no check.
-			if grpc.dropsCall(metricName, tags) {
-				continue
-			}
 			// An absent group key is not the same as an empty one.
 			groupTag, hasGroupTag := tags["group"]
 
@@ -459,13 +446,6 @@ func (s *sink) AddMetricSamples(sampleContainers []metrics.SampleContainer) {
 				if status := tags["status"]; status != "" {
 					ctx.status = status
 				}
-			}
-			// A finished gRPC call is the VU's last call too, so a check after it
-			// is attributed to the gRPC row.
-			if vuID != "" && grpc.isCall(metricName) {
-				ctx := s.getVUContext(vuID)
-				ctx.label = grpc.rowName(tags)
-				ctx.status = grpc.statusCode(tags)
 			}
 
 			if checkMetric != "" && metricName == checkMetric {

@@ -14,7 +14,6 @@ import (
 
 	"go.k6.io/k6/v2/errext/exitcodes"
 
-	"github.com/browserstack/xk6-load-toolkit/internal/grpccapture"
 	"github.com/browserstack/xk6-load-toolkit/internal/sink"
 	tagfilter "github.com/browserstack/xk6-load-toolkit/internal/tag-filter"
 	"github.com/browserstack/xk6-load-toolkit/internal/throughput"
@@ -44,8 +43,6 @@ type Config struct {
 	Throughput *throughput.Config `json:"throughput"`
 	TagFilter  *tagfilter.Config  `json:"tagFilter"`
 	Sink       *sink.Config       `json:"sink"`
-	// GRPCCapture records a sample of gRPC calls; needs the k6 gRPC hooks (see README).
-	GRPCCapture *grpccapture.Config `json:"grpcCapture"`
 }
 
 // EnvConfig lists extra variables removed from the process environment in init().
@@ -56,13 +53,12 @@ type EnvConfig struct {
 // The configuration is read once, in init(), because k6 copies the process
 // environment into the script's __ENV before any extension code runs again.
 var (
-	loadedConfig      *Config
-	throughputPresent bool
-	configErr         error
+	loadedConfig *Config
+	configErr    error
 )
 
 func init() {
-	loadedConfig, throughputPresent, configErr = loadFromEnv()
+	loadedConfig, configErr = loadFromEnv()
 	if errors.Is(configErr, errUnreadable) {
 		// Nothing in the document could be read, so the variables it meant to hide
 		// may still be set. Stop now, before k6 runs any script code.
@@ -74,25 +70,12 @@ func init() {
 // Loaded returns the configuration read in init(), or the startup error.
 func Loaded() (*Config, error) { return loadedConfig, configErr }
 
-// ThroughputPresent reports whether the document has a throughput section, whether or not it
-// (or another section) failed to load. With no section, nothing that only the throughput
-// capability does may fail because another section is bad.
-func ThroughputPresent() bool { return throughputPresent }
-
 // Throughput returns the throughput section read in init(), or the startup error.
 func Throughput() (*throughput.Config, error) {
 	if configErr != nil {
 		return nil, configErr
 	}
 	return loadedConfig.Throughput, nil
-}
-
-// GRPCCapture returns the grpcCapture section read in init(), or the startup error.
-func GRPCCapture() (*grpccapture.Config, error) {
-	if configErr != nil {
-		return nil, configErr
-	}
-	return loadedConfig.GRPCCapture, nil
 }
 
 // TagFilter returns the tagFilter section read in init(), or the startup error.
@@ -107,8 +90,8 @@ func TagFilter() (*tagfilter.Config, error) {
 // init() aborts the process on it. Its message is errStartup's.
 var errUnreadable = fmt.Errorf("%w", errStartup)
 
-// loadFromEnv reads, validates and unsets the configuration, and reports whether
-// it has a throughput section. An absent variable means every capability is off.
+// loadFromEnv reads, validates and unsets the configuration. An absent
+// variable means every capability is off.
 //
 // The keys in env.unset are removed before strict validation, by a lenient
 // pass that ignores every other field and anything after the document, so a
@@ -117,54 +100,29 @@ var errUnreadable = fmt.Errorf("%w", errStartup)
 // any script code runs. The producer of the variable must emit valid JSON,
 // with env before the other sections so its keys are read even when a later
 // field is malformed.
-func loadFromEnv() (cfg *Config, hasThroughput bool, err error) {
+func loadFromEnv() (*Config, error) {
 	raw, present := os.LookupEnv(ConfigEnv)
 	diagnostics := os.Getenv(DiagnosticsEnv)
 	_ = os.Unsetenv(ConfigEnv)
 	_ = os.Unsetenv(DiagnosticsEnv)
 	if !present {
-		return &Config{Version: SchemaVersion}, false, nil
+		return &Config{Version: SchemaVersion}, nil
 	}
 
 	if err := unsetListed(raw); err != nil {
 		writeDiagnostics(diagnostics, fmt.Errorf("decode: %w", err))
-		return nil, false, errUnreadable
+		return nil, errUnreadable
 	}
 
-	cfg, err = Parse([]byte(raw))
+	cfg, err := Parse([]byte(raw))
 	if cfg != nil && cfg.Env != nil {
 		unsetAll(cfg.Env.Unset) // backstop: the list as the strict pass read it
 	}
 	if err != nil {
 		writeDiagnostics(diagnostics, err)
-		return nil, hasSection(raw, "throughput"), errStartup
+		return nil, errStartup
 	}
-	return cfg, cfg.Throughput != nil, nil
-}
-
-// hasSection reports whether the top-level object has a non-null value under name, matched
-// the way the strict decode matches field names (case-insensitively, the last duplicate wins).
-// It reads a document the strict decode rejected, so it skips every value without checking it.
-func hasSection(raw, name string) bool {
-	dec := json.NewDecoder(strings.NewReader(raw))
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return false
-	}
-	found := false
-	for dec.More() {
-		keyTok, err := dec.Token()
-		if err != nil {
-			return found
-		}
-		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return found
-		}
-		if key, _ := keyTok.(string); strings.EqualFold(key, name) {
-			found = !bytes.Equal(bytes.TrimSpace(value), []byte("null"))
-		}
-	}
-	return found
+	return cfg, nil
 }
 
 // unsetListed walks the top-level object and unsets env.unset as soon as it is
@@ -265,11 +223,6 @@ func (c *Config) Validate() error {
 	}
 	if c.TagFilter != nil {
 		if err := c.TagFilter.Validate(); err != nil {
-			return err
-		}
-	}
-	if c.GRPCCapture != nil {
-		if err := c.GRPCCapture.Validate(); err != nil {
 			return err
 		}
 	}
