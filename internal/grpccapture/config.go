@@ -83,8 +83,9 @@ type Config struct {
 
 // ExcludeRule names calls by their row name or full method. A path rule compares with one
 // leading "/" trimmed from both sides; a regex rule (Go RE2 syntax) is tried with and without
-// it. A regex that does not compile is skipped, with one warning on stderr at startup naming the
-// rule's index, so a rule written for another regex engine never stops a run.
+// it. A regex that does not compile fails validation, naming the rule's index, so a rule written
+// for another regex engine is caught before the run instead of silently keeping the calls it
+// was meant to drop.
 type ExcludeRule struct {
 	Pattern string `json:"pattern"`
 	Regex   bool   `json:"regex"`
@@ -116,6 +117,11 @@ func (c *Config) Validate() error {
 	for i, r := range c.Exclude {
 		if r.Pattern == "" {
 			return fmt.Errorf("grpcCapture.exclude[%d].pattern: required", i)
+		}
+		if r.Regex {
+			if _, err := regexp.Compile(r.Pattern); err != nil {
+				return fmt.Errorf("grpcCapture.exclude[%d].pattern: not a valid Go RE2 regex: %w", i, err)
+			}
 		}
 	}
 	for i, k := range c.RedactKeys {
@@ -166,8 +172,9 @@ type config struct {
 	captureMessages      bool
 }
 
-// resolve fills the defaults. Call it on a validated Config. A regex exclude rule that does not
-// compile is skipped with one line on warn naming its index (not its pattern).
+// resolve fills the defaults. Call it on a validated Config (Validate rejects a regex exclude
+// rule that does not compile); should one reach here anyway it is skipped with one line on warn
+// naming its index (not its pattern).
 func resolve(c *Config, warn io.Writer) config {
 	cfg := config{
 		path:                 c.File,

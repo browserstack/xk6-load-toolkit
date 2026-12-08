@@ -120,8 +120,9 @@ func TestConfigValidateAndResolve(t *testing.T) {
 		File: "/x", TotalVUs: 40, VUSeed: -1, MaxSuccess: ip(10), MaxErrors: ip(15),
 		Exclude: []ExcludeRule{{Pattern: "/a.B/C"}, {Pattern: "(", Regex: true}, {Pattern: "^/pay\\.", Regex: true}},
 	}
-	if err := c.Validate(); err != nil {
-		t.Fatal(err)
+	// A regex that does not compile fails validation, naming its index.
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "exclude[1]") {
+		t.Fatalf("Validate() = %v, want an error naming exclude[1]", err)
 	}
 	var warn bytes.Buffer
 	cfg := resolve(c, &warn)
@@ -132,7 +133,7 @@ func TestConfigValidateAndResolve(t *testing.T) {
 	if cfg.maxCapturingVUs != noLimit || cfg.maxErrorsPerScenario != noLimit || !cfg.captureMessages {
 		t.Fatalf("defaults %+v", cfg)
 	}
-	// The regex that does not compile is skipped, not an error, with one warning naming its index.
+	// resolve, should an invalid rule reach it, skips it with one warning naming its index.
 	if len(cfg.exclude) != 2 || cfg.exclude[0].pattern != "/a.B/C" || cfg.exclude[1].regex == nil {
 		t.Fatalf("exclude %+v", cfg.exclude)
 	}

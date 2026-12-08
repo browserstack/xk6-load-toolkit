@@ -130,7 +130,7 @@ recording nothing.
 | `maxSuccess` | distinct successful calls kept (default 10; 0 keeps none) |
 | `maxErrors` | distinct failing calls kept (default 10; 0 keeps none) |
 | `maxErrorsPerScenario` | failing calls kept per scenario; absent means no per-scenario cap (`maxErrors` still applies); >= 1 when set |
-| `exclude` | `[{ "pattern": "...", "regex": false }]`: OK calls never kept, matched on the call name or full method with one leading `/` trimmed; a regex rule uses Go RE2 syntax, and one that does not compile is skipped with one warning on stderr at startup naming the rule's index (`grpcCapture.exclude[<i>]`), so a rule written for another regex engine never stops the run |
+| `exclude` | `[{ "pattern": "...", "regex": false }]`: OK calls never kept, matched on the call name or full method with one leading `/` trimmed; a regex rule uses Go RE2 syntax, and one that does not compile fails validation naming the rule (`grpcCapture.exclude[<i>].pattern`), so the run does not start |
 | `redactKeys` | extra metadata keys and message fields whose values are replaced with `[REDACTED]`; matched whole, ignoring case, `-`, `_` and `.`, so `card_number` also matches protojson's `cardNumber`; a `-bin` suffix is ignored |
 | `redactBuiltinKeys` | apply the built-in credential key list below (default `true`); `false` turns it off when it hides fields a run needs (`pageToken`, `sessionId`, a plain `key` field), leaving `redactKeys` and the value patterns |
 | `captureMessages` | record request and response message bodies (default `true`); `false` keeps metadata, status and error text only |
