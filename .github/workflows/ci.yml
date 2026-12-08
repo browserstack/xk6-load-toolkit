@@ -71,12 +71,10 @@ jobs:
       # hooks are exercised and not only linked. go.mod is edited in the runner only.
       - name: go test (k6 patch)
         run: |
-          k6v="$(jq -r .k6Version extensions.json)"
-          cd "/tmp/xk6-load-toolkit/k6-${k6v}-patched"
+          cd "$(scripts/patched-k6-dir.sh "$(jq -r .k6Version extensions.json)")"
           go test -race -count=1 ./internal/lib/netext/grpcext/
       - name: go test (patched k6)
         run: |
-          k6v="$(jq -r .k6Version extensions.json)"
-          go mod edit -replace "go.k6.io/k6/v2=/tmp/xk6-load-toolkit/k6-${k6v}-patched"
+          go mod edit -replace "go.k6.io/k6/v2=$(scripts/patched-k6-dir.sh "$(jq -r .k6Version extensions.json)")"
           go vet -tags k6patched ./...
           go test -race -count=1 -tags k6patched ./...

@@ -434,7 +434,8 @@ scripts/release-gate.sh --binary dist/k6-linux-amd64 --arch amd64
 `scripts/release-gate.sh` reads the binary's Go build information
 (`go version -m`) and fails unless it is linux/`<arch>` with CGO off, links
 `go.k6.io/k6/v2` at `k6Version` (replaced by exactly the patched copy when
-`k6Patches` is set), links every pinned extension at exactly its version (not
+`k6Patches` is set, and built with the `k6patchset_<hash>` tag of exactly the
+manifest's patches, below), links every pinned extension at exactly its version (not
 replaced) and this module, and links no other xk6 module than the ones k6
 itself requires.
 
@@ -445,7 +446,10 @@ k6 source through the Go module proxy, copies it to
 `/tmp/xk6-load-toolkit/k6-<version>-patched` (a fixed path, because the
 directory is recorded in the binary's build info; `/tmp/xk6-load-toolkit` must
 be a directory owned by the building user, not a symlink, and is kept at mode
-0700, and concurrent builds on one host take turns on a lock in it), applies each patch with
+0700, so one user per host builds patched k6; concurrent builds take turns on a
+lock in it, and on macOS, which has no `flock`, a lock left by a killed build is
+reclaimed once its pid is gone; `scripts/patched-k6-dir.sh` is the one
+definition of the path), applies each patch with
 `git apply`, and builds with `--replace go.k6.io/k6/v2=<that directory>`. A patch
 that no longer applies fails the build, and so does a binary not linked against
 the patched copy. Bumping `k6Version` means re-checking every patch.
@@ -464,7 +468,11 @@ cannot recover the samples k6 drops for timed-out calls.
 The Go code that uses the hooks (`internal/grpccapture/hook.go`,
 `internal/throughput/grpc_hook.go`) builds only against the patched k6, with
 `-tags k6patched`, which `build.sh` passes to xk6 (with xk6's default
-`-trimpath` and `-ldflags=-s -w`). Without the tag it compiles to stubs, so a
+`-trimpath` and `-ldflags=-s -w`). It also passes `k6patchset_<hash>`, a tag no
+file uses: `scripts/k6-patch-set-hash.sh` hashes `k6Version` and the patch files
+in manifest order, and the tag records that hash in the build info, so the
+release gate can tell which patches the fixed directory held when the binary
+was built. Without the tag it compiles to stubs, so a
 plain `go test ./...` runs against stock k6, and so does a plain `xk6 build`:
 such a binary rejects a `grpcCapture` section at startup and warns on stderr
 that a `throughput` section does not pace gRPC calls.

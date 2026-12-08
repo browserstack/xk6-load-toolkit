@@ -26,6 +26,15 @@ expect fail "k6Patches declared but built without -tags k6patched" \
   --buildinfo "$(edit '$_ = "" if m|^\tbuild\t-tags=|')" --arch amd64
 expect fail "k6Patches declared but another tag set" \
   --buildinfo "$(edit 's|^(\tbuild\t-tags=)k6patched|${1}other|')" --arch amd64
+expect fail "k6Patches declared but built without the patch-set tag" \
+  --buildinfo "$(edit 's|^(\tbuild\t-tags=k6patched),k6patchset_[0-9a-f]+$|$1|')" --arch amd64
+expect fail "built from other k6 patches than the manifest's" \
+  --buildinfo "$INFO" --manifest "$(manifest '.k6Patches |= reverse')" --arch amd64
+mkdir -p "$tmp/root/patches"
+for p in $(jq -r '.k6Patches[]' "$MANIFEST"); do cp "$HERE/../$p" "$tmp/root/$p"; done
+printf '\n' >> "$tmp/root/$(jq -r '.k6Patches[0]' "$MANIFEST")"
+expect fail "a k6 patch edited since the build" --buildinfo "$INFO" --repo-root "$tmp/root" --arch amd64
+expect fail "a k6 patch missing" --buildinfo "$INFO" --repo-root "$tmp/empty-root" --arch amd64
 expect fail "k6 replaced by another directory" \
   --buildinfo "$(edit "s|\Q$PATCHED\E|/tmp/other-k6|")" --arch amd64
 expect pass "no k6Patches: unreplaced k6 passes" \

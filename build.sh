@@ -12,8 +12,10 @@
 # before the build: the pinned k6 module is fetched through the Go module proxy,
 # copied to a fixed directory, patched with `git apply`, and handed to xk6 with
 # --replace, with -tags k6patched so the code that uses the patched k6's hooks
-# is compiled in. A patch that no longer applies (k6 version drift) fails the
-# build, and so does a binary that was not linked against the patched copy.
+# is compiled in, and -tags k6patchset_<hash> (scripts/k6-patch-set-hash.sh) so the
+# binary names the patch content it was built from. A patch that no longer applies
+# (k6 version drift) fails the build, and so does a binary that was not linked
+# against the patched copy.
 #
 # Each manifest entry has exactly one of:
 #   "repoPath": a directory relative to --repo-root  -> --with <module>=<dir>
@@ -102,13 +104,16 @@ if [[ ${#K6_PATCHES[@]} -gt 0 ]]; then
   k6_src_dir="$(go mod download -json "${K6_MODULE}@${K6_VERSION}" | jq -r '.Dir // empty')"
   [[ -n "$k6_src_dir" && -d "$k6_src_dir" ]] || {
     echo "[build] ERROR: could not download ${K6_MODULE}@${K6_VERSION} source" >&2; exit 1; }
-  # A fixed path, not a temp dir: the replacement directory is recorded in the
-  # binary's build info, so a random path would make every build differ.
-  PATCHED_K6_BASE="/tmp/xk6-load-toolkit"
-  PATCHED_K6_DIR="${PATCHED_K6_BASE}/k6-${K6_VERSION}-patched"
+  # A fixed path, not a temp dir (scripts/patched-k6-dir.sh, which release-gate.sh also reads):
+  # the replacement directory is recorded in the binary's build info, so a random path would
+  # make every build differ.
+  PATCHED_K6_DIR="$("$SCRIPT_DIR/scripts/patched-k6-dir.sh" "$K6_VERSION")"
+  PATCHED_K6_BASE="$(dirname "$PATCHED_K6_DIR")"
   # The base directory is shared, fixed and under /tmp, so it must be ours before anything in
   # it is deleted or trusted: created 0700, not a symlink, owned by this user. /tmp's sticky bit
-  # then keeps anyone else from replacing it.
+  # then keeps anyone else from replacing it. One user per host can build patched k6: the path
+  # is fixed by the reproducibility requirement above, so a second user gets the error below
+  # (remove the directory, or build in a container as builder.Dockerfile and CI do).
   (umask 077 && mkdir -p "$PATCHED_K6_BASE")
   if [[ -L "$PATCHED_K6_BASE" || ! -d "$PATCHED_K6_BASE" || ! -O "$PATCHED_K6_BASE" ]]; then
     echo "[build] ERROR: ${PATCHED_K6_BASE} exists and is not a directory owned by $(id -un); remove it and rebuild" >&2
@@ -122,13 +127,27 @@ if [[ ${#K6_PATCHES[@]} -gt 0 ]]; then
     exec 9>"$lock"
     flock -w 1800 9 || { echo "[build] ERROR: another build holds ${lock}" >&2; exit 1; }
   else
-    # No flock (macOS): mkdir is atomic, and the trap releases the lock on exit.
+    # No flock (macOS): mkdir is atomic, and the trap releases the lock on exit. The holder
+    # writes its pid into the lock, so a lock left by a build that was killed (SIGKILL, a
+    # closed terminal: no trap runs) is reclaimed instead of blocking every later build for
+    # 30 minutes. Only this user's builds share the 0700 base directory, so kill -0 can
+    # always see the holder.
     waited=0
     until mkdir "${lock}.d" 2>/dev/null; do
-      [[ "$waited" -lt 1800 ]] || { echo "[build] ERROR: another build holds ${lock}.d" >&2; exit 1; }
+      holder="$(cat "${lock}.d/pid" 2>/dev/null || true)"
+      if [[ "$holder" =~ ^[0-9]+$ ]] && ! kill -0 "$holder" 2>/dev/null; then
+        # Re-read right before removing, so a lock another waiter has just re-taken is kept.
+        if [[ "$(cat "${lock}.d/pid" 2>/dev/null || true)" == "$holder" ]]; then
+          echo "[build] removing a stale lock left by build pid ${holder}, which is no longer running" >&2
+          rm -rf "${lock}.d"
+        fi
+        continue
+      fi
+      [[ "$waited" -lt 1800 ]] || { echo "[build] ERROR: another build (pid ${holder:-unknown}) holds ${lock}.d" >&2; exit 1; }
       sleep 2; waited=$((waited + 2))
     done
-    trap 'rmdir "${lock}.d" 2>/dev/null || true' EXIT
+    echo "$$" > "${lock}.d/pid"
+    trap 'rm -rf "${lock}.d" 2>/dev/null || true' EXIT
   fi
   rm -rf "$PATCHED_K6_DIR"
   cp -R "$k6_src_dir" "$PATCHED_K6_DIR"
@@ -144,9 +163,12 @@ if [[ ${#K6_PATCHES[@]} -gt 0 ]]; then
     echo "[build] patched k6 ${K6_VERSION} with ${patch_path}"
   done
   REPLACE_ARGS=(--replace "${K6_MODULE}=${PATCHED_K6_DIR}")
+  # The patch set this copy was made from, recorded in the binary as a build tag no file uses,
+  # so release-gate.sh can check the patch content and not only the directory.
+  patch_set="$("$SCRIPT_DIR/scripts/k6-patch-set-hash.sh" "$MANIFEST" "$REPO_ROOT")"
   # The code that uses the patched k6's hooks builds only with -tags k6patched. --build-flags
   # replaces xk6's defaults, so they are repeated here unchanged.
-  REPLACE_ARGS+=(--build-flags -trimpath --build-flags "-ldflags=-s -w" --build-flags -tags=k6patched)
+  REPLACE_ARGS+=(--build-flags -trimpath --build-flags "-ldflags=-s -w" --build-flags "-tags=k6patched,k6patchset_${patch_set}")
 fi
 
 mkdir -p "$(dirname "$OUTPUT")"
