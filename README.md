@@ -146,6 +146,13 @@ never read as "unset". A caller that needs particular caps should set
 `maxCapturingVUs`, `maxSuccess`, `maxErrors` and `maxErrorsPerScenario`
 explicitly rather than rely on the defaults.
 
+Capture adds work to every gRPC call a capturing VU makes until `maxSuccess`
+and `maxErrors` are both reached: one small allocation to track the call and a
+copy of its request headers, response headers and trailers. Calls from other
+VUs, and every call after both caps are full, skip it. With the default (every
+VU captures) that cost lands on all VUs at the start of the run, so set
+`maxCapturingVUs` on high-throughput tests.
+
 The capturing VUs are the first `min(totalVUs, maxCapturingVUs)` ids of a seeded
 Fisher-Yates shuffle of `1..totalVUs`. This algorithm is part of the extension's
 stable behaviour (unit tests pin it with fixed vectors), so a caller can compute
@@ -472,7 +479,9 @@ The Go code that uses the hooks (`internal/grpccapture/hook.go`,
 file uses: `scripts/k6-patch-set-hash.sh` hashes `k6Version` and the patch files
 in manifest order, and the tag records that hash in the build info, so the
 release gate can tell which patches the fixed directory held when the binary
-was built. Without the tag it compiles to stubs, so a
+was built. The gate checks that tag, not the compiled code: it shows the binary
+was built by `build.sh` from the manifest's patches, and a hand build that passes
+the same tag would also pass. Without the tag it compiles to stubs, so a
 plain `go test ./...` runs against stock k6, and so does a plain `xk6 build`:
 such a binary rejects a `grpcCapture` section at startup and warns on stderr
 that a `throughput` section does not pace gRPC calls.
