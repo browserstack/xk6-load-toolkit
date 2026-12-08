@@ -26,6 +26,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ORIG_ARGS=("$@")
 REPO_ROOT="$SCRIPT_DIR"
 MANIFEST="$SCRIPT_DIR/extensions.json"
 OUTPUT="$SCRIPT_DIR/dist/k6"
@@ -123,31 +124,21 @@ if [[ ${#K6_PATCHES[@]} -gt 0 ]]; then
   # Serialise builds on this host: two concurrent builds would delete and patch the same copy.
   # The lock lives in the 0700 directory and is held until this script exits.
   lock="${PATCHED_K6_BASE}/build.lock"
-  if command -v flock >/dev/null 2>&1; then
+  # Both locks below are kernel locks: they go with the process on any exit, SIGKILL included,
+  # so a killed build never leaves a lock to reclaim.
+  if [[ "${XK6_BUILD_LOCK_HELD:-}" == "$lock" ]]; then
+    : # this run was started by lockf(1) below, which holds the lock until it exits
+  elif command -v flock >/dev/null 2>&1; then
     exec 9>"$lock"
     flock -w 1800 9 || { echo "[build] ERROR: another build holds ${lock}" >&2; exit 1; }
+  elif [[ -x /usr/bin/lockf ]]; then
+    # macOS has no flock(1). lockf(1) holds its lock only while the command it runs is alive,
+    # so run the rest of this build as that command: the same script, the same arguments.
+    XK6_BUILD_LOCK_HELD="$lock" exec /usr/bin/lockf -k -t 1800 "$lock" \
+      "$BASH" "${SCRIPT_DIR}/$(basename "$0")" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
   else
-    # No flock (macOS): mkdir is atomic, and the trap releases the lock on exit. The holder
-    # writes its pid into the lock, so a lock left by a build that was killed (SIGKILL, a
-    # closed terminal: no trap runs) is reclaimed instead of blocking every later build for
-    # 30 minutes. Only this user's builds share the 0700 base directory, so kill -0 can
-    # always see the holder.
-    waited=0
-    until mkdir "${lock}.d" 2>/dev/null; do
-      holder="$(cat "${lock}.d/pid" 2>/dev/null || true)"
-      if [[ "$holder" =~ ^[0-9]+$ ]] && ! kill -0 "$holder" 2>/dev/null; then
-        # Re-read right before removing, so a lock another waiter has just re-taken is kept.
-        if [[ "$(cat "${lock}.d/pid" 2>/dev/null || true)" == "$holder" ]]; then
-          echo "[build] removing a stale lock left by build pid ${holder}, which is no longer running" >&2
-          rm -rf "${lock}.d"
-        fi
-        continue
-      fi
-      [[ "$waited" -lt 1800 ]] || { echo "[build] ERROR: another build (pid ${holder:-unknown}) holds ${lock}.d" >&2; exit 1; }
-      sleep 2; waited=$((waited + 2))
-    done
-    echo "$$" > "${lock}.d/pid"
-    trap 'rm -rf "${lock}.d" 2>/dev/null || true' EXIT
+    echo "[build] ERROR: building patched k6 needs flock(1) or /usr/bin/lockf to serialise builds" >&2
+    exit 1
   fi
   rm -rf "$PATCHED_K6_DIR"
   cp -R "$k6_src_dir" "$PATCHED_K6_DIR"

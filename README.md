@@ -447,8 +447,8 @@ k6 source through the Go module proxy, copies it to
 directory is recorded in the binary's build info; `/tmp/xk6-load-toolkit` must
 be a directory owned by the building user, not a symlink, and is kept at mode
 0700, so one user per host builds patched k6; concurrent builds take turns on a
-lock in it, and on macOS, which has no `flock`, a lock left by a killed build is
-reclaimed once its pid is gone; `scripts/patched-k6-dir.sh` is the one
+kernel lock in it (`flock`, or `/usr/bin/lockf` on macOS), released when a
+build exits however it ends; `scripts/patched-k6-dir.sh` is the one
 definition of the path), applies each patch with
 `git apply`, and builds with `--replace go.k6.io/k6/v2=<that directory>`. A patch
 that no longer applies fails the build, and so does a binary not linked against
