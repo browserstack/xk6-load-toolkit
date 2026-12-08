@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -74,30 +74,47 @@ type recorder struct {
 	open      func(path string) (io.Writer, error)
 	now       func() time.Time
 
+	// done is set once the recorder will keep no further call (both caps reached, or the file
+	// broke), so TagRPC skips every later call on one atomic load: no allocation, no lock.
+	done atomic.Bool
+
 	mu          sync.Mutex
 	out         io.Writer
 	broken      bool
-	seenSuccess map[string]struct{}
-	errorsBySc  map[string]map[string]struct{}
+	seenSuccess map[sampleKey]struct{}
+	errorsBySc  map[string]map[sampleKey]struct{}
 	errorCount  int
 }
 
+// sampleKey is the dedupe key: one sample per (scenario, call name, status code). A struct, not a
+// joined string, so a scenario or name containing the separator cannot collide with another.
+type sampleKey struct {
+	scenario, name string
+	code           int
+}
+
 func newRecorder(cfg config) *recorder {
-	return &recorder{
+	r := &recorder{
 		cfg:         cfg,
 		capturing:   selectCapturingVUIDs(cfg.totalVUs, cfg.seed, cfg.maxCapturingVUs),
 		open:        openCaptureFile,
 		now:         time.Now,
-		seenSuccess: map[string]struct{}{},
-		errorsBySc:  map[string]map[string]struct{}{},
+		seenSuccess: map[sampleKey]struct{}{},
+		errorsBySc:  map[string]map[sampleKey]struct{}{},
 	}
+	r.updateDone() // maxSuccess and maxErrors both 0: nothing is ever kept
+	return r
 }
 
-// full reports whether both caps are reached; a full recorder ignores every later call.
-func (r *recorder) full() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.broken || (len(r.seenSuccess) >= r.cfg.maxUniqueSuccess && r.errorCount >= r.cfg.maxUniqueError)
+// full reports whether the recorder keeps no further call; a full recorder ignores every later
+// call. It is one atomic load.
+func (r *recorder) full() bool { return r.done.Load() }
+
+// updateDone sets done once both caps are reached or the file broke; caller holds mu.
+func (r *recorder) updateDone() {
+	if r.broken || (len(r.seenSuccess) >= r.cfg.maxUniqueSuccess && r.errorCount >= r.cfg.maxUniqueError) {
+		r.done.Store(true)
+	}
 }
 
 // TagRPC implements the k6 grpccapture.Handler seam.
@@ -190,8 +207,7 @@ func (r *recorder) finish(rec *call, callErr error, tags map[string]string) {
 	if code == 0 && r.excluded(name, rec.fullMethod) {
 		return
 	}
-	key := scenario + "|" + name + "|" + strconv.Itoa(code)
-	if !r.reserve(code, scenario, key) {
+	if !r.reserve(sampleKey{scenario: scenario, name: name, code: code}) {
 		return
 	}
 
@@ -242,13 +258,15 @@ func (r *recorder) excluded(name, fullMethod string) bool {
 
 // reserve claims a slot for the call under the caps; false when it is a duplicate or a cap is
 // reached. OK (0) is the only success, as for every gRPC read.
-func (r *recorder) reserve(code int, scenario, key string) bool {
+func (r *recorder) reserve(key sampleKey) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.updateDone()
 	if r.broken {
 		return false
 	}
-	if code == 0 {
+	scenario := key.scenario
+	if key.code == 0 {
 		if _, seen := r.seenSuccess[key]; seen || len(r.seenSuccess) >= r.cfg.maxUniqueSuccess {
 			return false
 		}
@@ -257,7 +275,7 @@ func (r *recorder) reserve(code int, scenario, key string) bool {
 	}
 	set := r.errorsBySc[scenario]
 	if set == nil {
-		set = map[string]struct{}{}
+		set = map[sampleKey]struct{}{}
 		r.errorsBySc[scenario] = set
 	}
 	if _, seen := set[key]; seen || len(set) >= r.cfg.maxErrorsPerScenario || r.errorCount >= r.cfg.maxUniqueError {
@@ -284,6 +302,7 @@ func (r *recorder) write(s sample) {
 		out, openErr := r.open(r.cfg.path)
 		if openErr != nil {
 			r.broken = true
+			r.done.Store(true)
 			// No path, no data: the reason only (stderr may be shown to users).
 			fmt.Fprintf(os.Stderr, "[grpc-capture] capture file unavailable; gRPC capture off for this run\n")
 			return
@@ -292,6 +311,7 @@ func (r *recorder) write(s sample) {
 	}
 	if _, err := r.out.Write(line); err != nil {
 		r.broken = true
+		r.done.Store(true)
 		fmt.Fprintf(os.Stderr, "[grpc-capture] capture write failed; gRPC capture off for this run\n")
 	}
 }

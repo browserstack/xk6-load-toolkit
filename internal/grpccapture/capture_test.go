@@ -281,6 +281,31 @@ func TestDedupesAndCaps(t *testing.T) {
 	}
 }
 
+// The dedupe key is (scenario, name, code) as a tuple: a scenario or name containing the old
+// "|" separator does not collide with another pair.
+func TestDedupeKeyDoesNotCollideOnTheSeparator(t *testing.T) {
+	r, sink := newTestRecorder(t, baseEnv())
+	runCall(t, r, 1, "/x", map[string]string{"scenario": "a|b", "name": "c"}, nil)
+	runCall(t, r, 1, "/x", map[string]string{"scenario": "a", "name": "b|c"}, nil)
+	if got := len(sink.samples(t)); got != 2 {
+		t.Fatalf("kept %d samples, want 2: (a|b, c) and (a, b|c) are different calls", got)
+	}
+}
+
+// Once full, a call costs one atomic load in TagRPC: no allocation and no lock.
+func TestFullRecorderTagRPCDoesNotAllocate(t *testing.T) {
+	env := baseEnv()
+	env.MaxSuccess, env.MaxErrors = ip(0), ip(0)
+	r, _ := newTestRecorder(t, env)
+	if !r.full() {
+		t.Fatal("a recorder with both caps at 0 must start full")
+	}
+	ctx, info := context.Background(), &grpcstats.RPCTagInfo{FullMethodName: "/a.B/C"}
+	if n := testing.AllocsPerRun(100, func() { _ = r.TagRPC(ctx, info, 1) }); n != 0 {
+		t.Fatalf("TagRPC on a full recorder allocated %v times per call", n)
+	}
+}
+
 func TestPerScenarioErrorCap(t *testing.T) {
 	env := baseEnv()
 	env.MaxSuccess, env.MaxErrors, env.MaxErrorsPerScenario = ip(100), ip(150), ip(7)
