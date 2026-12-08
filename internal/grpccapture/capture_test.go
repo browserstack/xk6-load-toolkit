@@ -307,6 +307,51 @@ func TestFullRecorderTagRPCDoesNotAllocate(t *testing.T) {
 	}
 }
 
+// A call that cannot win a slot ends without the recorder mutex, even while the recorder is not
+// full: a duplicate key (the steady state of a healthy run with fewer distinct names than
+// maxSuccess), an OK call once the success cap is reached, and an error once the error cap is.
+func TestCallThatCannotBeKeptSkipsTheMutex(t *testing.T) {
+	env := baseEnv()
+	env.MaxSuccess, env.MaxErrors = ip(2), ip(1)
+	r, sink := newTestRecorder(t, env)
+	// lockedCall runs one call while the test holds the recorder mutex: a call that took the
+	// mutex would block there.
+	lockedCall := func(name, method string, err error) {
+		t.Helper()
+		r.mu.Lock()
+		done := make(chan struct{})
+		go func() { runCall(t, r, 1, method, map[string]string{}, err); close(done) }()
+		select {
+		case <-done:
+			r.mu.Unlock()
+		case <-time.After(2 * time.Second):
+			r.mu.Unlock()
+			<-done
+			t.Fatalf("%s: the call waited for the recorder mutex", name)
+		}
+	}
+
+	runCall(t, r, 1, "/a.B/One", map[string]string{}, nil)
+	if r.successFull.Load() {
+		t.Fatal("one OK of two must not fill the success cap")
+	}
+	lockedCall("duplicate OK before the cap", "/a.B/One", nil)
+
+	runCall(t, r, 1, "/a.B/Two", map[string]string{}, nil) // fills the success cap
+	if r.full() || !r.successFull.Load() || r.errorsFull.Load() {
+		t.Fatalf("full=%v successFull=%v errorsFull=%v", r.full(), r.successFull.Load(), r.errorsFull.Load())
+	}
+	lockedCall("OK past the success cap", "/a.B/Three", nil)
+
+	runCall(t, r, 1, "/a.B/One", map[string]string{}, status.Error(codes.Internal, "x")) // fills the error cap
+	if !r.full() {
+		t.Fatal("both caps reached but recorder not full")
+	}
+	if got := len(sink.samples(t)); got != 3 {
+		t.Fatalf("kept %d samples, want 3", got)
+	}
+}
+
 func TestPerScenarioErrorCap(t *testing.T) {
 	env := baseEnv()
 	env.MaxSuccess, env.MaxErrors, env.MaxErrorsPerScenario = ip(100), ip(150), ip(7)
@@ -548,7 +593,7 @@ func TestBinaryMetadataIsBase64(t *testing.T) {
 }
 
 func TestRedactKeysAddsKeysAndFields(t *testing.T) {
-	red := newRedactor([]string{"X-Tenant-PIN", "otp-bin", "cardNumber"}, true)
+	red := newRedactor([]string{"X-Tenant-PIN", "otp-bin", "cardNumber"}, nil, true)
 	out, _ := red.metadata(metadata.Pairs("x-tenant-pin", "1234", "otp-bin", "\x01", "x-tenant", "acme"))
 	if out["x-tenant-pin"] != redacted || out["otp-bin"] != redacted || out["x-tenant"] != "acme" {
 		t.Fatalf("metadata %v", out)
@@ -562,7 +607,7 @@ func TestRedactKeysAddsKeysAndFields(t *testing.T) {
 // A redactKeys entry matches every spelling of the field: protojson writes lowerCamelCase, so
 // card_number must also catch cardNumber (and card-number, CARD_NUMBER).
 func TestRedactKeysMatchProtojsonNames(t *testing.T) {
-	red := newRedactor([]string{"card_number", "x.tenant.pin"}, true)
+	red := newRedactor([]string{"card_number", "x.tenant.pin"}, nil, true)
 	msg := string(red.message([]byte(`{"cardNumber":"4111","card_number":"4111","amount":"10"}`)))
 	if msg != `{"amount":"10","cardNumber":"[REDACTED]","card_number":"[REDACTED]"}` {
 		t.Fatalf("message %s", msg)
@@ -589,6 +634,34 @@ func TestRedactBuiltinKeysOff(t *testing.T) {
 	}
 }
 
+// allowKeys keeps only the named built-in matches: authorization, cookie and the rest of the list
+// stay masked, redactKeys still apply, and the value patterns still run on a kept value.
+func TestAllowKeysKeepsOnlyTheNamedFields(t *testing.T) {
+	env := baseEnv()
+	env.AllowKeys, env.RedactKeys = []string{"next_page_token", "sessionId"}, []string{"password"}
+	r, _ := newTestRecorder(t, env)
+	red := r.cfg.redact
+	msg := string(red.message([]byte(`{"nextPageToken":"p2","sessionId":"Bearer abcdef-123456","accessToken":"t","password":"x"}`)))
+	if want := `{"accessToken":"[REDACTED]","nextPageToken":"p2","password":"[REDACTED]","sessionId":"Bearer [REDACTED]"}`; msg != want {
+		t.Fatalf("message\n got %s\nwant %s", msg, want)
+	}
+	md, _ := red.metadata(metadata.Pairs("authorization", "a", "cookie", "c", "x-api-key", "k", "session-id", "s1"))
+	if md["authorization"] != redacted || md["cookie"] != redacted || md["x-api-key"] != redacted || md["session-id"] != "s1" {
+		t.Fatalf("metadata %v: only session-id may be kept", md)
+	}
+
+	bad := baseEnv()
+	bad.AllowKeys, bad.RedactKeys = []string{"Card-Number"}, []string{"cardNumber"}
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "allowKeys[0]") {
+		t.Fatalf("a key in both allowKeys and redactKeys: err = %v", err)
+	}
+	empty := baseEnv()
+	empty.AllowKeys = []string{" "}
+	if err := empty.Validate(); err == nil {
+		t.Fatal("an empty allowKeys entry must fail validation")
+	}
+}
+
 // "bearer" in prose is not a credential; a token-shaped word after it is.
 func TestBearerPatternSkipsProse(t *testing.T) {
 	red := redactor{}
@@ -598,6 +671,10 @@ func TestBearerPatternSkipsProse(t *testing.T) {
 		"auth: Bearer abc.def-123":                 "auth: Bearer [REDACTED]",
 		"Bearer AbCdEfGhIjKlMnOpQrStUvWx":          "Bearer [REDACTED]",
 		"Authorization: bearer 0123456789abcdef==": "Authorization: bearer [REDACTED]",
+		"invalid bearer credentials.":              "invalid bearer credentials.",
+		"missing bearer authorization...":          "missing bearer authorization...",
+		"rejected Bearer abc.def-123.":             "rejected Bearer [REDACTED].",
+		"rejected Basic dXNlcjpwYXNz.":             "rejected Basic [REDACTED].",
 	} {
 		if got := red.text(in); got != want {
 			t.Errorf("text(%q) = %q, want %q", in, got, want)

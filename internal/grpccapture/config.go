@@ -17,7 +17,7 @@
 // The file is opened for appending without O_CREATE and never through a symlink, so the
 // capability never creates a file or follows a link; the caller pre-creates it. Nothing is
 // written to stdout. Values under credential-bearing metadata keys and message fields (see
-// sensitiveKey in redact.go, unless redactBuiltinKeys is false, plus redactKeys) are replaced with [REDACTED], and bearer / basic
+// sensitiveKey in redact.go, less allowKeys, or none when redactBuiltinKeys is false, plus redactKeys) are replaced with [REDACTED], and bearer / basic
 // credentials and JWT-shaped strings are masked wherever they appear in metadata values, message
 // bodies and status error text. No list can know every service's secrets, so treat the file as
 // sensitive and review it before it leaves the machine.
@@ -72,9 +72,14 @@ type Config struct {
 	// and '.', so card_number also matches protojson's cardNumber; a metadata key's "-bin"
 	// suffix is ignored.
 	RedactKeys []string `json:"redactKeys"`
+	// AllowKeys names metadata keys and message fields the built-in credential list would mask
+	// that are kept instead (pageToken, sessionId, a plain key field), matched like RedactKeys.
+	// Only those keys are kept: authorization, cookie and every other built-in match stay masked,
+	// and the value patterns still apply to the kept values. A key cannot be in both lists.
+	AllowKeys []string `json:"allowKeys"`
 	// RedactBuiltinKeys applies the built-in credential key list (sensitiveKey); absent means
-	// true. false turns it off when it hides fields a run needs (pageToken, sessionId, a plain
-	// key field): only RedactKeys and the value patterns then apply.
+	// true. false turns the whole list off: only RedactKeys and the value patterns then apply.
+	// Prefer AllowKeys, which keeps named fields and leaves the rest of the list on.
 	RedactBuiltinKeys *bool `json:"redactBuiltinKeys"`
 	// CaptureMessages records request and response message bodies; absent means true. false
 	// keeps metadata, status and error text only.
@@ -124,9 +129,19 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+	redact := make(map[string]struct{}, len(c.RedactKeys))
 	for i, k := range c.RedactKeys {
 		if strings.TrimSpace(k) == "" {
 			return fmt.Errorf("grpcCapture.redactKeys[%d]: must not be empty", i)
+		}
+		redact[normalizeKey(k)] = struct{}{}
+	}
+	for i, k := range c.AllowKeys {
+		if strings.TrimSpace(k) == "" {
+			return fmt.Errorf("grpcCapture.allowKeys[%d]: must not be empty", i)
+		}
+		if _, both := redact[normalizeKey(k)]; both {
+			return fmt.Errorf("grpcCapture.allowKeys[%d]: also named in redactKeys; a key is either masked or kept", i)
 		}
 	}
 	if !hooksAvailable {
@@ -184,7 +199,7 @@ func resolve(c *Config, warn io.Writer) config {
 		maxUniqueSuccess:     intOr(c.MaxSuccess, defaultMaxSuccess),
 		maxUniqueError:       intOr(c.MaxErrors, defaultMaxErrors),
 		maxErrorsPerScenario: intOr(c.MaxErrorsPerScenario, noLimit),
-		redact:               newRedactor(c.RedactKeys, c.RedactBuiltinKeys == nil || *c.RedactBuiltinKeys),
+		redact:               newRedactor(c.RedactKeys, c.AllowKeys, c.RedactBuiltinKeys == nil || *c.RedactBuiltinKeys),
 		captureMessages:      c.CaptureMessages == nil || *c.CaptureMessages,
 	}
 	for i, r := range c.Exclude {

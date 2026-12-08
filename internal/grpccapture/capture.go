@@ -77,6 +77,13 @@ type recorder struct {
 	// done is set once the recorder will keep no further call (both caps reached, or the file
 	// broke), so TagRPC skips every later call on one atomic load: no allocation, no lock.
 	done atomic.Bool
+	// successFull and errorsFull are set once that kind's cap is reached, and seen holds every
+	// key already kept. finish checks them before reserve, so a call that cannot win a slot
+	// (its kind is full, or its key is a duplicate, the steady state of a healthy run whose few
+	// distinct names never fill maxSuccess) ends on atomic loads, without the recorder mutex.
+	successFull atomic.Bool
+	errorsFull  atomic.Bool
+	seen        sync.Map // sampleKey -> struct{}
 
 	mu          sync.Mutex
 	out         io.Writer
@@ -110,11 +117,35 @@ func newRecorder(cfg config) *recorder {
 // call. It is one atomic load.
 func (r *recorder) full() bool { return r.done.Load() }
 
-// updateDone sets done once both caps are reached or the file broke; caller holds mu.
+// updateDone sets the per-kind full flags, and done once both caps are reached or the file
+// broke; caller holds mu.
 func (r *recorder) updateDone() {
-	if r.broken || (len(r.seenSuccess) >= r.cfg.maxUniqueSuccess && r.errorCount >= r.cfg.maxUniqueError) {
+	successFull := r.broken || len(r.seenSuccess) >= r.cfg.maxUniqueSuccess
+	errorsFull := r.broken || r.errorCount >= r.cfg.maxUniqueError
+	if successFull {
+		r.successFull.Store(true)
+	}
+	if errorsFull {
+		r.errorsFull.Store(true)
+	}
+	if successFull && errorsFull {
 		r.done.Store(true)
 	}
+}
+
+// cannotKeep reports, without the mutex, that a call with this key would not win a slot: its
+// kind's cap is reached or the key is already kept. A false answer is only a hint; reserve
+// decides under the mutex.
+func (r *recorder) cannotKeep(key sampleKey) bool {
+	if key.code == 0 {
+		if r.successFull.Load() {
+			return true
+		}
+	} else if r.errorsFull.Load() {
+		return true
+	}
+	_, dup := r.seen.Load(key)
+	return dup
 }
 
 // TagRPC implements the k6 grpccapture.Handler seam.
@@ -207,7 +238,8 @@ func (r *recorder) finish(rec *call, callErr error, tags map[string]string) {
 	if code == 0 && r.excluded(name, rec.fullMethod) {
 		return
 	}
-	if !r.reserve(sampleKey{scenario: scenario, name: name, code: code}) {
+	key := sampleKey{scenario: scenario, name: name, code: code}
+	if r.cannotKeep(key) || !r.reserve(key) {
 		return
 	}
 
@@ -271,6 +303,7 @@ func (r *recorder) reserve(key sampleKey) bool {
 			return false
 		}
 		r.seenSuccess[key] = struct{}{}
+		r.seen.Store(key, struct{}{})
 		return true
 	}
 	set := r.errorsBySc[scenario]
@@ -282,6 +315,7 @@ func (r *recorder) reserve(key sampleKey) bool {
 		return false
 	}
 	set[key] = struct{}{}
+	r.seen.Store(key, struct{}{})
 	r.errorCount++
 	return true
 }

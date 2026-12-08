@@ -64,7 +64,8 @@ var (
 
 // bearerCredential reports whether the word after "bearer" is a credential rather than prose
 // ("the bearer of bad news"): at least 20 characters, or at least 8 with a digit or one of the
-// token68 symbols. Real bearer tokens are long and random; English words are neither.
+// token68 symbols. Real bearer tokens are long and random; English words are neither. The caller
+// strips trailing periods first, so a sentence ending in "bearer credentials." stays prose.
 func bearerCredential(cred string) bool {
 	cred = strings.TrimRight(cred, "=")
 	if len(cred) >= 20 {
@@ -73,21 +74,30 @@ func bearerCredential(cred string) bool {
 	return len(cred) >= 8 && strings.ContainsAny(cred, "0123456789-._~+/")
 }
 
-// redactor applies the built-in key list (unless turned off), the configured redactKeys and the
-// value patterns.
+// redactor applies the built-in key list (unless turned off, and except the allowKeys it keeps),
+// the configured redactKeys and the value patterns.
 type redactor struct {
 	extra     map[string]struct{}
+	allow     map[string]struct{}
 	noBuiltin bool
 }
 
-// newRedactor builds a redactor; builtin false drops the built-in key list, keeping redactKeys
-// and the value patterns.
-func newRedactor(keys []string, builtin bool) redactor {
-	r := redactor{extra: make(map[string]struct{}, len(keys)), noBuiltin: !builtin}
-	for _, k := range keys {
-		r.extra[normalizeKey(k)] = struct{}{}
+// newRedactor builds a redactor. builtin false drops the built-in key list; allow names keys the
+// built-in list would mask that are kept instead. redactKeys and the value patterns apply either
+// way.
+func newRedactor(keys, allow []string, builtin bool) redactor {
+	return redactor{extra: normalizedSet(keys), allow: normalizedSet(allow), noBuiltin: !builtin}
+}
+
+func normalizedSet(keys []string) map[string]struct{} {
+	if len(keys) == 0 {
+		return nil
 	}
-	return r
+	set := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		set[normalizeKey(k)] = struct{}{}
+	}
+	return set
 }
 
 // normalizeKey folds a redactKeys entry and a metadata key or message field to one form: lower
@@ -103,16 +113,23 @@ func normalizeKey(k string) string {
 	}, k)
 }
 
-// key reports whether a metadata key or message field's value is a credential.
+// key reports whether a metadata key or message field's value is a credential: a redactKeys
+// entry, or a built-in match that allowKeys does not keep.
 func (r redactor) key(k string) bool {
-	if !r.noBuiltin && sensitiveKey(k) {
+	if len(r.extra) == 0 && len(r.allow) == 0 {
+		return !r.noBuiltin && sensitiveKey(k)
+	}
+	n := normalizeKey(k)
+	if _, ok := r.extra[n]; ok {
 		return true
 	}
-	if len(r.extra) == 0 {
+	if r.noBuiltin {
 		return false
 	}
-	_, ok := r.extra[normalizeKey(k)]
-	return ok
+	if _, kept := r.allow[n]; kept {
+		return false
+	}
+	return sensitiveKey(k)
 }
 
 // text masks bearer / basic credentials and JWTs in free text.
@@ -120,17 +137,22 @@ func (redactor) text(s string) string {
 	s = bearerPattern.ReplaceAllStringFunc(s, func(m string) string {
 		sub := bearerPattern.FindStringSubmatch(m)
 		scheme, space, cred := sub[1], sub[2], m[len(sub[1])+len(sub[2]):]
+		// A '.' is a token68 character but also ends a sentence: trailing periods are judged and
+		// kept as punctuation ("invalid bearer credentials." is prose). Neither base64 nor a
+		// bearer token ends in '.'; a JWT is masked by jwtPattern below.
+		core := strings.TrimRight(cred, ".")
+		tail := cred[len(core):]
 		// "basic" is also an ordinary word: mask only what decodes to user:password.
-		if !strings.EqualFold(scheme, "basic") && !bearerCredential(cred) {
+		if !strings.EqualFold(scheme, "basic") && !bearerCredential(core) {
 			return m
 		}
 		if strings.EqualFold(scheme, "basic") {
-			dec, err := base64.StdEncoding.DecodeString(cred)
+			dec, err := base64.StdEncoding.DecodeString(core)
 			if err != nil || !bytes.Contains(dec, []byte(":")) {
 				return m
 			}
 		}
-		return scheme + space + redacted
+		return scheme + space + redacted + tail
 	})
 	return jwtPattern.ReplaceAllString(s, redacted)
 }

@@ -132,7 +132,8 @@ recording nothing.
 | `maxErrorsPerScenario` | failing calls kept per scenario; absent means no per-scenario cap (`maxErrors` still applies); >= 1 when set |
 | `exclude` | `[{ "pattern": "...", "regex": false }]`: OK calls never kept, matched on the call name or full method with one leading `/` trimmed; a regex rule uses Go RE2 syntax, and one that does not compile fails validation naming the rule (`grpcCapture.exclude[<i>].pattern`), so the run does not start |
 | `redactKeys` | extra metadata keys and message fields whose values are replaced with `[REDACTED]`; matched whole, ignoring case, `-`, `_` and `.`, so `card_number` also matches protojson's `cardNumber`; a `-bin` suffix is ignored |
-| `redactBuiltinKeys` | apply the built-in credential key list below (default `true`); `false` turns it off when it hides fields a run needs (`pageToken`, `sessionId`, a plain `key` field), leaving `redactKeys` and the value patterns |
+| `allowKeys` | metadata keys and message fields the built-in credential list would mask that are kept instead (`pageToken`, `sessionId`, a plain `key` field), matched like `redactKeys`; every other built-in match (`authorization`, `cookie`, …) stays masked and the value patterns still apply; a key may not be in both `allowKeys` and `redactKeys` |
+| `redactBuiltinKeys` | apply the built-in credential key list below (default `true`); `false` turns the whole list off, leaving `redactKeys` and the value patterns; prefer `allowKeys` to keep named fields |
 | `captureMessages` | record request and response message bodies (default `true`); `false` keeps metadata, status and error text only |
 
 Absent and `null` mean the default for every optional key; an explicit `0` is
@@ -167,8 +168,9 @@ Redaction replaces values with `[REDACTED]`:
   `access-key`, `accesskey`, `private-key`, `privatekey`, `session`, `jwt`,
   `ocp-apim-subscription-key` or `x-functions-key`; any key ending in `-key` or
   `_key`; any key with an `auth` or `key` segment (split on `-`, `_` and `.`, so
-  `x-auth` matches but `:authority` and `author` do not), unless
-  `redactBuiltinKeys` is `false`; and every `redactKeys` entry. A binary key's
+  `x-auth` matches but `:authority` and `author` do not), except the
+  `allowKeys` entries, and none of them when `redactBuiltinKeys` is `false`; and
+  every `redactKeys` entry. A binary key's
   `-bin` suffix is ignored. Matching is case-insensitive.
 - **By value**, in metadata values, message string values and status error text:
   a `Bearer <credential>` (the credential is replaced, the scheme kept; it must
