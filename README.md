@@ -94,9 +94,13 @@ nothing, and neither does the server-reflection stream `connect({ reflect: true 
 opens: it is connection setup, not a call, and the sink writes no row for it. The wait runs on the call's own context, so a call whose deadline passes
 while it waits fails with `DEADLINE_EXCEEDED` and is recorded as a failed call.
 With a `schedule`, a gRPC call made after the schedule's window has ended (in
-`teardown()`, or during a graceful ramp-down) goes through unpaced, since the
-rate there is 0; a call already waiting when the window ends is released the
-same way. Calls before `t0Ms` wait for the window to open.
+`teardown()`, or during k6's graceful stop or ramp-down) is paced at the
+schedule's tail rate, at most that many calls in any one second: the last
+stage's end rate, or `peakRps` when the schedule ends at 0. The schedule's own
+rate is 0 there, so waiting for it would only run the call into its deadline.
+A call already waiting when the window ends moves to the tail rate, and an HTTP
+request waiting past the window does not hold gRPC calls behind it. Calls
+before `t0Ms` wait for the window to open.
 
 ### `tagFilter`
 

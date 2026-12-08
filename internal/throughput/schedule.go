@@ -49,6 +49,9 @@ type schedule struct {
 	bNs     []int64 // breakpoints: bNs[0] = 0, bNs[len(segs)] = total
 	totalNs int64
 	peak    int
+	// tail is the per-second ceiling gRPC calls are paced at once the window is over: the last
+	// segment's end rate, or the peak when the schedule ends at 0.
+	tail int
 }
 
 func newSchedule(segs []Segment) schedule {
@@ -58,6 +61,10 @@ func newSchedule(segs []Segment) schedule {
 		s.peak = max(s.peak, sg.FromRps, sg.ToRps)
 	}
 	s.totalNs = s.bNs[len(segs)]
+	s.tail = s.peak
+	if last := segs[len(segs)-1].ToRps; last >= 1 {
+		s.tail = last
+	}
 	return s
 }
 
@@ -204,23 +211,44 @@ func (l *ScheduleLimiter) AcquireN(ctx context.Context, n int) error {
 
 // AcquireUpTo blocks until at least one grant is free, then takes
 // g = min(n, L(t) - count) grants at one instant and returns g.
+//
+// Once the schedule's window is over L is 0 for good, so the caller waits until its context
+// ends, as before; but it waits without the turn, so a gRPC call (acquireGRPC) queued behind it
+// is not held to its deadline. A holder that sees the window end gives the turn up the same way.
 func (l *ScheduleLimiter) AcquireUpTo(ctx context.Context, n int) (int, error) {
 	if n < 1 {
 		return 0, nil
+	}
+	if l.ended() {
+		return 0, l.waitDone(ctx)
 	}
 	select {
 	case l.turn <- struct{}{}:
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
-	defer func() { <-l.turn }()
 	for {
-		g, wait := l.tryGrantUpTo(n)
+		g, wait := l.tryGrantUpTo(n, false)
 		if g > 0 {
+			<-l.turn
 			return g, nil
 		}
+		if l.ended() {
+			<-l.turn
+			return 0, l.waitDone(ctx)
+		}
 		if err := l.doSleep(ctx, wait); err != nil {
+			<-l.turn
 			return 0, err
+		}
+	}
+}
+
+// waitDone blocks, without the turn, until ctx ends and returns its error.
+func (l *ScheduleLimiter) waitDone(ctx context.Context) error {
+	for {
+		if err := l.doSleep(ctx, Window); err != nil {
+			return err
 		}
 	}
 }
@@ -230,14 +258,15 @@ func (l *ScheduleLimiter) ended() bool {
 	return l.timeNow().Sub(l.t0).Nanoseconds() >= l.sched.totalNs
 }
 
-// acquireInWindow is Acquire for a gRPC call: once the schedule's window is over (calls made in
-// teardown() or during a graceful ramp-down) it returns nil without a grant, instead of waiting
-// for a budget that never comes until the call's deadline. A caller already waiting when the
-// window ends is released the same way, within scheduleMaxWait.
-func (l *ScheduleLimiter) acquireInWindow(ctx context.Context) error {
-	if l.ended() {
-		return nil
-	}
+// acquireGRPC is Acquire for a gRPC call. Inside the window it is Acquire. Once the window is
+// over (teardown(), k6's graceful stop or ramp-down) the schedule's rate is 0, and waiting for it
+// would only run the call into its deadline; letting calls through unpaced instead let a
+// constant-VU script with no sleep send as fast as it could at the target. So after the window
+// gRPC calls are paced at the schedule's tail rate: a rolling one-second ceiling of the last
+// segment's end rate, or of the peak when the schedule ends at 0, never more than the configured
+// peak. A call already waiting when the window ends moves to that ceiling. k6 gives the pacer no
+// way to tell teardown() from a VU's iteration, so teardown is paced the same way.
+func (l *ScheduleLimiter) acquireGRPC(ctx context.Context) error {
 	select {
 	case l.turn <- struct{}{}:
 	case <-ctx.Done():
@@ -245,10 +274,7 @@ func (l *ScheduleLimiter) acquireInWindow(ctx context.Context) error {
 	}
 	defer func() { <-l.turn }()
 	for {
-		if l.ended() {
-			return nil
-		}
-		g, wait := l.tryGrantUpTo(1)
+		g, wait := l.tryGrantUpTo(1, true)
 		if g > 0 {
 			return nil
 		}
@@ -258,8 +284,9 @@ func (l *ScheduleLimiter) acquireInWindow(ctx context.Context) error {
 	}
 }
 
-// tryGrantUpTo grants min(n, free) at now, or returns 0 and how long to wait.
-func (l *ScheduleLimiter) tryGrantUpTo(n int) (int, time.Duration) {
+// tryGrantUpTo grants min(n, free) at now, or returns 0 and how long to wait. With tail, a
+// time past the window is bounded by the schedule's tail rate instead of 0 (gRPC only).
+func (l *ScheduleLimiter) tryGrantUpTo(n int, tail bool) (int, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -271,7 +298,14 @@ func (l *ScheduleLimiter) tryGrantUpTo(n int) (int, time.Duration) {
 	}
 	l.ring = l.ring[i:]
 
-	if free := l.sched.limit(now.Sub(l.t0).Nanoseconds()) - len(l.ring); free >= 1 {
+	ns := now.Sub(l.t0).Nanoseconds()
+	var limit int
+	if tail && ns >= l.sched.totalNs {
+		limit = l.sched.tail
+	} else {
+		limit = l.sched.limit(ns)
+	}
+	if free := limit - len(l.ring); free >= 1 {
 		g := min(n, free)
 		for j := 0; j < g; j++ {
 			l.record(now)

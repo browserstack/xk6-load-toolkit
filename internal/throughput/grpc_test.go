@@ -3,6 +3,7 @@ package throughput
 import (
 	"context"
 	"errors"
+	"io"
 	"strconv"
 	"strings"
 	"testing"
@@ -288,30 +289,53 @@ func rootWithSchedule(t *testing.T, segs []Segment, clk *fakeClock) (*RootModule
 	return r, l
 }
 
-// After the schedule's window ends (teardown(), graceful ramp-down) the rate is 0; gRPC calls go
-// through unpaced instead of waiting into their deadline. Before t0 they still wait.
-func TestGRPCPacerLetsCallsThroughAfterTheScheduleEnds(t *testing.T) {
-	clk := &fakeClock{t: testT0.Add(10*time.Second + time.Millisecond)}
-	r, l := rootWithSchedule(t, []Segment{{FromRps: 1, ToRps: 1, DurationSec: 10}}, clk)
-	l.EnableTrace()
-	l.sleep = func(context.Context, time.Duration) error {
-		t.Fatal("a call after the window waited")
-		return nil
-	}
-	pace := r.GRPCPacer()
-	for i := 0; i < 100; i++ {
-		if err := pace(context.Background(), unaryMethod); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := len(l.Trace()); got != 0 {
-		t.Fatalf("calls after the window took %d grants, want 0", got)
+// After the schedule's window ends (teardown(), graceful stop or ramp-down) the schedule's rate
+// is 0. gRPC calls are paced at the tail rate there, never unpaced: a constant-VU script with no
+// sleep must not exceed the configured rate at the target. Before t0 they still wait.
+func TestGRPCPacerPacesCallsAtTheTailRateAfterTheScheduleEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		segs []Segment
+		tail int
+	}{
+		{"ends on a hold: the last rate", []Segment{{FromRps: 10, ToRps: 10, DurationSec: 5}, {FromRps: 5, ToRps: 5, DurationSec: 5}}, 5},
+		{"ends at 0: the peak", []Segment{{FromRps: 0, ToRps: 8, DurationSec: 5}, {FromRps: 8, ToRps: 0, DurationSec: 5}}, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := &fakeClock{t: testT0.Add(10*time.Second + time.Millisecond)}
+			r, l := rootWithSchedule(t, tc.segs, clk)
+			l.EnableTrace()
+			pace := r.GRPCPacer()
+			const calls = 100
+			for i := 0; i < calls; i++ {
+				if err := pace(context.Background(), unaryMethod); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tr := l.Trace()
+			if len(tr) != calls {
+				t.Fatalf("%d calls took %d grants, want one each", calls, len(tr))
+			}
+			for i := range tr {
+				n := 0
+				for j := i; j < len(tr) && tr[j]-tr[i] < int64(Window); j++ {
+					n++
+				}
+				if n > tc.tail {
+					t.Fatalf("%d grants within one second from grant %d, want at most the tail rate %d", n, i, tc.tail)
+				}
+			}
+			if min := time.Duration(calls/tc.tail-1) * Window; clk.t.Sub(testT0.Add(10*time.Second)) < min {
+				t.Fatalf("%d calls finished %v after the window, want at least %v at %d/s", calls, clk.t.Sub(testT0.Add(10*time.Second)), min, tc.tail)
+			}
+		})
 	}
 
 	// Before t0 a call waits for the window to open, then takes a grant.
-	clk.t = testT0.Add(-500 * time.Millisecond)
-	l.sleep = clk.sleep
-	if err := pace(context.Background(), unaryMethod); err != nil {
+	clk := &fakeClock{t: testT0.Add(-500 * time.Millisecond)}
+	r, l := rootWithSchedule(t, []Segment{{FromRps: 1, ToRps: 1, DurationSec: 10}}, clk)
+	l.EnableTrace()
+	if err := r.GRPCPacer()(context.Background(), unaryMethod); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(l.Trace()); got != 1 || clk.t.Before(testT0) {
@@ -319,9 +343,9 @@ func TestGRPCPacerLetsCallsThroughAfterTheScheduleEnds(t *testing.T) {
 	}
 }
 
-// A call already waiting when the window ends is released without a grant, not held to its
-// deadline.
-func TestGRPCPacerReleasesAWaiterWhenTheScheduleEnds(t *testing.T) {
+// A call already waiting when the window ends moves to the tail rate: it is granted as soon as
+// the window ends, not held to its deadline.
+func TestGRPCPacerGrantsAWaiterAtTheTailRateWhenTheScheduleEnds(t *testing.T) {
 	clk := &fakeClock{t: testT0.Add(8500 * time.Millisecond)}
 	r, l := rootWithSchedule(t, []Segment{{FromRps: 1, ToRps: 1, DurationSec: 10}}, clk)
 	l.EnableTrace()
@@ -334,10 +358,57 @@ func TestGRPCPacerReleasesAWaiterWhenTheScheduleEnds(t *testing.T) {
 	if err := pace(ctx, unaryMethod); err != nil {
 		t.Fatalf("waiting call returned %v at the window's end, want nil", err)
 	}
-	if got := len(l.Trace()); got != 1 {
-		t.Fatalf("ledger has %d grants, want 1 (the waiter is released without one)", got)
+	if got := len(l.Trace()); got != 2 {
+		t.Fatalf("ledger has %d grants, want 2", got)
 	}
 	if clk.t.Before(testT0.Add(10*time.Second)) || clk.t.After(testT0.Add(10*time.Second+scheduleMaxWait)) {
-		t.Fatalf("waiter released at %v, want within %v of the window's end", clk.t.Sub(testT0), scheduleMaxWait)
+		t.Fatalf("waiter granted at %v, want within %v of the window's end", clk.t.Sub(testT0), scheduleMaxWait)
+	}
+}
+
+// Mixed HTTP + gRPC script: an HTTP caller waiting in AcquireUpTo when the window ends (rate 0
+// from then on, so it waits until its context ends) must not hold the turn, or gRPC calls queued
+// behind it would wait into their deadline.
+func TestGRPCPacerIsNotBlockedByAnHTTPWaiterAfterTheScheduleEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		since time.Duration // how long before now t0 was; the schedule is 10s long
+	}{
+		{"HTTP waiter arrives after the window", 11 * time.Second},
+		{"HTTP waiter holds the turn as the window ends", 9900 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, err := NewScheduleLimiter([]Segment{{FromRps: 1, ToRps: 1, DurationSec: 10}}, time.Now().Add(-tc.since))
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.stageOut = io.Discard
+			r := &RootModule{limiter: l}
+			r.once.Do(func() {})
+
+			httpCtx, stopHTTP := context.WithCancel(context.Background())
+			httpDone := make(chan error, 1)
+			go func() { _, err := l.AcquireUpTo(httpCtx, 1); httpDone <- err }()
+			time.Sleep(20 * time.Millisecond) // let the HTTP caller take the turn first
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			start := time.Now()
+			if err := r.GRPCPacer()(ctx, unaryMethod); err != nil {
+				t.Fatalf("gRPC call behind an HTTP waiter returned %v, want a grant", err)
+			}
+			if d := time.Since(start); d > time.Second {
+				t.Fatalf("gRPC call waited %v behind the HTTP waiter", d)
+			}
+			select {
+			case err := <-httpDone:
+				t.Fatalf("HTTP waiter returned %v after the window, want it to wait for its context", err)
+			default:
+			}
+			stopHTTP()
+			if err := <-httpDone; !errors.Is(err, context.Canceled) {
+				t.Fatalf("HTTP waiter returned %v on cancel, want context.Canceled", err)
+			}
+		})
 	}
 }

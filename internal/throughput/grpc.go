@@ -24,8 +24,9 @@ import (
 // exceeds the timeout.
 //
 // With a schedule, a call made after the schedule's window has ended (teardown(), a graceful
-// ramp-down) goes through unpaced: the schedule's rate is 0 there, so waiting would only run the
-// call into its deadline. Calls before t0 still wait for the window to open.
+// ramp-down) is paced at the schedule's tail rate (ScheduleLimiter.acquireGRPC): the schedule's
+// own rate is 0 there, so waiting for it would only run the call into its deadline. Calls before
+// t0 still wait for the window to open.
 //
 // No limiter (section absent) is a no-op. A section that cannot build a limiter returns its
 // error, which is never a context error: a gRPC-only script never calls the JS module, so its
@@ -49,7 +50,7 @@ func (r *RootModule) GRPCPacer() func(ctx context.Context, method string) error 
 			return nil
 		}
 		if sl, ok := l.(*ScheduleLimiter); ok {
-			return sl.acquireInWindow(ctx)
+			return sl.acquireGRPC(ctx)
 		}
 		return l.Acquire(ctx)
 	}

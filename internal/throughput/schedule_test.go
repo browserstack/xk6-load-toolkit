@@ -110,7 +110,7 @@ func greedy(l *ScheduleLimiter, clk *fakeClock, step func() time.Duration, n fun
 	end := testT0.Add(time.Duration(l.sched.totalNs) + 2*time.Second)
 	for clk.t = testT0.Add(-2 * time.Second); clk.t.Before(end); clk.t = clk.t.Add(step()) {
 		for {
-			g, _ := l.tryGrantUpTo(n())
+			g, _ := l.tryGrantUpTo(n(), false)
 			if g == 0 {
 				break
 			}
@@ -217,7 +217,7 @@ func TestScheduleHoldEquivalentToFlat(t *testing.T) {
 			ts := testT0.Add(time.Duration(ms) * time.Millisecond)
 			clk.t, fclk.t = ts, ts
 			for {
-				if g, _ := sl.tryGrantUpTo(1); g == 0 {
+				if g, _ := sl.tryGrantUpTo(1, false); g == 0 {
 					break
 				}
 				sg = append(sg, ts)
@@ -355,7 +355,7 @@ func TestScheduleAcquireUnblocksOnCancellation(t *testing.T) {
 func TestScheduleWaitIsCapped(t *testing.T) {
 	clk := &fakeClock{t: testT0}
 	l := newTestScheduleLimiter(t, []Segment{{0, 10, 60}}, clk)
-	if g, wait := l.tryGrantUpTo(1); g != 0 || wait <= 0 || wait > scheduleMaxWait {
+	if g, wait := l.tryGrantUpTo(1, false); g != 0 || wait <= 0 || wait > scheduleMaxWait {
 		t.Fatalf("at L=0: g=%d wait=%v, want 0 and (0, %v]", g, wait, scheduleMaxWait)
 	}
 }
@@ -380,7 +380,7 @@ func TestStageLog(t *testing.T) {
 	// Deliver nothing until 15s, then greedily: the hold gets ~half its budget.
 	for clk.t = testT0.Add(15 * time.Second); clk.t.Before(testT0.Add(20 * time.Second)); clk.t = clk.t.Add(time.Millisecond) {
 		for {
-			if g, _ := l.tryGrantUpTo(1); g == 0 {
+			if g, _ := l.tryGrantUpTo(1, false); g == 0 {
 				break
 			}
 		}
