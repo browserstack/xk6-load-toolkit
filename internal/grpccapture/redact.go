@@ -100,11 +100,23 @@ func normalizedSet(keys []string) map[string]struct{} {
 	return set
 }
 
-// alwaysMaskedKeys are keys allowKeys may not keep (in normalizeKey form): their values are
-// credentials whatever the service, so an allowKeys entry naming one is a configuration error.
-var alwaysMaskedKeys = normalizedSet([]string{
-	"authorization", "proxy-authorization", "cookie", "set-cookie", "password", "secret", "x-api-key",
-})
+// alwaysMaskedParts are the words allowKeys may not keep (in normalizeKey form): a key containing
+// one (client_secret, db_password, x-goog-api-key, private-key) holds a credential whatever the
+// service, so an allowKeys entry naming it is a configuration error. "token" is not here: pageToken
+// and its kind are what allowKeys exists for.
+var alwaysMaskedParts = []string{
+	"authorization", "cookie", "password", "passwd", "secret", "credential", "privatekey", "apikey",
+}
+
+// alwaysMasked reports whether allowKeys may not keep key k (already in normalizeKey form).
+func alwaysMasked(k string) bool {
+	for _, part := range alwaysMaskedParts {
+		if strings.Contains(k, part) {
+			return true
+		}
+	}
+	return false
+}
 
 // normalizeKey folds a redactKeys entry and a metadata key or message field to one form: lower
 // case, a "-bin" suffix dropped, and '-', '_' and '.' removed, so card_number, card-number and

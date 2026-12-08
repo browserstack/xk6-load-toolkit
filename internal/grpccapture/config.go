@@ -139,7 +139,7 @@ func (c *Config) Validate() error {
 		if _, both := redact[normalizeKey(k)]; both {
 			return fmt.Errorf("grpcCapture.allowKeys[%d]: also named in redactKeys; a key is either masked or kept", i)
 		}
-		if _, core := alwaysMaskedKeys[normalizeKey(k)]; core {
+		if alwaysMasked(normalizeKey(k)) {
 			return fmt.Errorf("grpcCapture.allowKeys[%d]: %q always holds a credential and cannot be kept", i, k)
 		}
 	}

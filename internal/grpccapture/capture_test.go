@@ -661,12 +661,19 @@ func TestAllowKeysKeepsOnlyTheNamedFields(t *testing.T) {
 		t.Fatal("an empty allowKeys entry must fail validation")
 	}
 	// Keys whose value is always a credential cannot be kept, in any spelling normalizeKey folds.
-	for _, k := range []string{"authorization", "Proxy-Authorization", "cookie", "set_cookie", "password", "secret", "X-API-Key", "x-api-key-bin"} {
+	for _, k := range []string{"authorization", "Proxy-Authorization", "cookie", "set_cookie", "password", "secret", "X-API-Key", "x-api-key-bin",
+		"client_secret", "db_password", "passwd", "private-key", "credential", "x-goog-api-key"} {
 		core := baseEnv()
 		core.AllowKeys = []string{"pageToken", k}
 		if err := core.Validate(); err == nil || !strings.Contains(err.Error(), "allowKeys[1]") {
 			t.Fatalf("allowKeys %q: err = %v, want a rejection naming allowKeys[1]", k, err)
 		}
+	}
+	// Token-named and other documented keys stay allowable.
+	ok := baseEnv()
+	ok.AllowKeys = []string{"pageToken", "sessionId", "key", "x-session-token"}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("documented allowKeys rejected: %v", err)
 	}
 }
 
