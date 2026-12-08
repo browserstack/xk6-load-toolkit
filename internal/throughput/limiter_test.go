@@ -36,9 +36,11 @@ func TestCeilingHoldsUnderConcurrentVUs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("rate=%d: %v", rate, err)
 			}
-
-			var mu sync.Mutex
-			var grants []time.Time
+			// The grant instants come from the limiter's trace, recorded under its lock at the
+			// instant each grant is decided. Timestamping in the caller after Acquire returns
+			// measured scheduling delay as well: under -race a goroutine descheduled between the
+			// grant and its time.Now() moved that grant later, packing rate+1 into one second.
+			l.EnableTrace()
 			deadline := time.Now().Add(1200 * time.Millisecond)
 
 			var wg sync.WaitGroup
@@ -50,14 +52,19 @@ func TestCeilingHoldsUnderConcurrentVUs(t *testing.T) {
 						if err := l.Acquire(context.Background()); err != nil {
 							return
 						}
-						mu.Lock()
-						grants = append(grants, time.Now())
-						mu.Unlock()
 					}
 				}()
 			}
 			wg.Wait()
 
+			trace := l.Trace()
+			grants := make([]time.Time, len(trace))
+			for i, ns := range trace {
+				grants[i] = time.Unix(0, ns)
+			}
+			if len(grants) == 0 {
+				t.Fatalf("rate=%d vus=%d: no grants recorded", rate, vus)
+			}
 			if got := rollingMax(grants); got > rate {
 				t.Errorf("rate=%d vus=%d: rolling-1s max %d exceeds the ceiling", rate, vus, got)
 			}
