@@ -120,9 +120,9 @@ func TestConfigValidateAndResolve(t *testing.T) {
 		File: "/x", TotalVUs: 40, VUSeed: -1, MaxSuccess: ip(10), MaxErrors: ip(15),
 		Exclude: []ExcludeRule{{Pattern: "/a.B/C"}, {Pattern: "(", Regex: true}, {Pattern: "^/pay\\.", Regex: true}},
 	}
-	// A regex that does not compile fails validation, naming its index.
-	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "exclude[1]") {
-		t.Fatalf("Validate() = %v, want an error naming exclude[1]", err)
+	// A regex that does not compile does not fail validation: an exclude rule only trims capture.
+	if err := c.Validate(); err != nil {
+		t.Fatalf("Validate() = %v, want nil (resolve skips the rule with a warning)", err)
 	}
 	var warn bytes.Buffer
 	cfg := resolve(c, &warn)
@@ -133,7 +133,7 @@ func TestConfigValidateAndResolve(t *testing.T) {
 	if cfg.maxCapturingVUs != noLimit || cfg.maxErrorsPerScenario != noLimit || !cfg.captureMessages {
 		t.Fatalf("defaults %+v", cfg)
 	}
-	// resolve, should an invalid rule reach it, skips it with one warning naming its index.
+	// resolve skips the rule that does not compile with one warning naming its index.
 	if len(cfg.exclude) != 2 || cfg.exclude[0].pattern != "/a.B/C" || cfg.exclude[1].regex == nil {
 		t.Fatalf("exclude %+v", cfg.exclude)
 	}
@@ -659,6 +659,14 @@ func TestAllowKeysKeepsOnlyTheNamedFields(t *testing.T) {
 	empty.AllowKeys = []string{" "}
 	if err := empty.Validate(); err == nil {
 		t.Fatal("an empty allowKeys entry must fail validation")
+	}
+	// Keys whose value is always a credential cannot be kept, in any spelling normalizeKey folds.
+	for _, k := range []string{"authorization", "Proxy-Authorization", "cookie", "set_cookie", "password", "secret", "X-API-Key", "x-api-key-bin"} {
+		core := baseEnv()
+		core.AllowKeys = []string{"pageToken", k}
+		if err := core.Validate(); err == nil || !strings.Contains(err.Error(), "allowKeys[1]") {
+			t.Fatalf("allowKeys %q: err = %v, want a rejection naming allowKeys[1]", k, err)
+		}
 	}
 }
 

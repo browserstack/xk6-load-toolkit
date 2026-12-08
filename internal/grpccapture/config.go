@@ -88,9 +88,8 @@ type Config struct {
 
 // ExcludeRule names calls by their row name or full method. A path rule compares with one
 // leading "/" trimmed from both sides; a regex rule (Go RE2 syntax) is tried with and without
-// it. A regex that does not compile fails validation, naming the rule's index, so a rule written
-// for another regex engine is caught before the run instead of silently keeping the calls it
-// was meant to drop.
+// it. A regex that does not compile is skipped with a warning on stderr naming the rule's index:
+// the run goes on and keeps the calls that rule was meant to drop.
 type ExcludeRule struct {
 	Pattern string `json:"pattern"`
 	Regex   bool   `json:"regex"`
@@ -119,14 +118,11 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("grpcCapture.%s: must be >= %d when set (got %d); omit it for the default", f.name, f.min, *f.v)
 		}
 	}
+	// A regex exclude rule that does not compile is not an error here: an exclude rule only trims
+	// what is captured, so resolve skips it with a warning rather than failing the whole run.
 	for i, r := range c.Exclude {
 		if r.Pattern == "" {
 			return fmt.Errorf("grpcCapture.exclude[%d].pattern: required", i)
-		}
-		if r.Regex {
-			if _, err := regexp.Compile(r.Pattern); err != nil {
-				return fmt.Errorf("grpcCapture.exclude[%d].pattern: not a valid Go RE2 regex: %w", i, err)
-			}
 		}
 	}
 	redact := make(map[string]struct{}, len(c.RedactKeys))
@@ -142,6 +138,9 @@ func (c *Config) Validate() error {
 		}
 		if _, both := redact[normalizeKey(k)]; both {
 			return fmt.Errorf("grpcCapture.allowKeys[%d]: also named in redactKeys; a key is either masked or kept", i)
+		}
+		if _, core := alwaysMaskedKeys[normalizeKey(k)]; core {
+			return fmt.Errorf("grpcCapture.allowKeys[%d]: %q always holds a credential and cannot be kept", i, k)
 		}
 	}
 	if !hooksAvailable {
@@ -187,9 +186,8 @@ type config struct {
 	captureMessages      bool
 }
 
-// resolve fills the defaults. Call it on a validated Config (Validate rejects a regex exclude
-// rule that does not compile); should one reach here anyway it is skipped with one line on warn
-// naming its index (not its pattern).
+// resolve fills the defaults. A regex exclude rule that does not compile is skipped with one line
+// on warn naming its index (not its pattern, which is user input).
 func resolve(c *Config, warn io.Writer) config {
 	cfg := config{
 		path:                 c.File,

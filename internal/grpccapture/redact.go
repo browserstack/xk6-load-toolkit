@@ -100,6 +100,12 @@ func normalizedSet(keys []string) map[string]struct{} {
 	return set
 }
 
+// alwaysMaskedKeys are keys allowKeys may not keep (in normalizeKey form): their values are
+// credentials whatever the service, so an allowKeys entry naming one is a configuration error.
+var alwaysMaskedKeys = normalizedSet([]string{
+	"authorization", "proxy-authorization", "cookie", "set-cookie", "password", "secret", "x-api-key",
+})
+
 // normalizeKey folds a redactKeys entry and a metadata key or message field to one form: lower
 // case, a "-bin" suffix dropped, and '-', '_' and '.' removed, so card_number, card-number and
 // protojson's lowerCamelCase cardNumber all match one entry.
