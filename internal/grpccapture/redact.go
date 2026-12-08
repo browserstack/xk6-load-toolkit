@@ -55,33 +55,61 @@ func sensitiveKey(k string) bool {
 
 // Value patterns masked wherever they appear: an HTTP-style bearer credential, or a basic one that
 // decodes to user:password (the scheme is kept, the credential replaced), and a JWT (three
-// base64url parts, the first a JSON header).
+// base64url parts, the first a JSON header). "bearer" is also an ordinary word, so a bearer
+// credential must look like one (bearerCredential).
 var (
 	bearerPattern = regexp.MustCompile(`(?i)\b(bearer|basic)(\s+)[A-Za-z0-9\-._~+/]+=*`)
 	jwtPattern    = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 )
 
-// redactor applies the built-in key list, the configured redactKeys and the value patterns.
-type redactor struct {
-	extra map[string]struct{}
+// bearerCredential reports whether the word after "bearer" is a credential rather than prose
+// ("the bearer of bad news"): at least 20 characters, or at least 8 with a digit or one of the
+// token68 symbols. Real bearer tokens are long and random; English words are neither.
+func bearerCredential(cred string) bool {
+	cred = strings.TrimRight(cred, "=")
+	if len(cred) >= 20 {
+		return true
+	}
+	return len(cred) >= 8 && strings.ContainsAny(cred, "0123456789-._~+/")
 }
 
-func newRedactor(keys []string) redactor {
-	r := redactor{extra: make(map[string]struct{}, len(keys))}
+// redactor applies the built-in key list (unless turned off), the configured redactKeys and the
+// value patterns.
+type redactor struct {
+	extra     map[string]struct{}
+	noBuiltin bool
+}
+
+// newRedactor builds a redactor; builtin false drops the built-in key list, keeping redactKeys
+// and the value patterns.
+func newRedactor(keys []string, builtin bool) redactor {
+	r := redactor{extra: make(map[string]struct{}, len(keys)), noBuiltin: !builtin}
 	for _, k := range keys {
 		r.extra[normalizeKey(k)] = struct{}{}
 	}
 	return r
 }
 
+// normalizeKey folds a redactKeys entry and a metadata key or message field to one form: lower
+// case, a "-bin" suffix dropped, and '-', '_' and '.' removed, so card_number, card-number and
+// protojson's lowerCamelCase cardNumber all match one entry.
 func normalizeKey(k string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(k)), "-bin")
+	k = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(k)), "-bin")
+	return strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' || r == '.' {
+			return -1
+		}
+		return r
+	}, k)
 }
 
 // key reports whether a metadata key or message field's value is a credential.
 func (r redactor) key(k string) bool {
-	if sensitiveKey(k) {
+	if !r.noBuiltin && sensitiveKey(k) {
 		return true
+	}
+	if len(r.extra) == 0 {
+		return false
 	}
 	_, ok := r.extra[normalizeKey(k)]
 	return ok
@@ -93,6 +121,9 @@ func (redactor) text(s string) string {
 		sub := bearerPattern.FindStringSubmatch(m)
 		scheme, space, cred := sub[1], sub[2], m[len(sub[1])+len(sub[2]):]
 		// "basic" is also an ordinary word: mask only what decodes to user:password.
+		if !strings.EqualFold(scheme, "basic") && !bearerCredential(cred) {
+			return m
+		}
 		if strings.EqualFold(scheme, "basic") {
 			dec, err := base64.StdEncoding.DecodeString(cred)
 			if err != nil || !bytes.Contains(dec, []byte(":")) {

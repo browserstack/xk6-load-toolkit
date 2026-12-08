@@ -131,7 +131,8 @@ recording nothing.
 | `maxErrors` | distinct failing calls kept (default 10; 0 keeps none) |
 | `maxErrorsPerScenario` | failing calls kept per scenario; absent means no per-scenario cap (`maxErrors` still applies); >= 1 when set |
 | `exclude` | `[{ "pattern": "...", "regex": false }]`: OK calls never kept, matched on the call name or full method with one leading `/` trimmed; a regex rule uses Go RE2 syntax, and one that does not compile is skipped with one warning on stderr at startup naming the rule's index (`grpcCapture.exclude[<i>]`), so a rule written for another regex engine never stops the run |
-| `redactKeys` | extra metadata keys and message fields whose values are replaced with `[REDACTED]` (case-insensitive, exact; a `-bin` suffix is ignored) |
+| `redactKeys` | extra metadata keys and message fields whose values are replaced with `[REDACTED]`; matched whole, ignoring case, `-`, `_` and `.`, so `card_number` also matches protojson's `cardNumber`; a `-bin` suffix is ignored |
+| `redactBuiltinKeys` | apply the built-in credential key list below (default `true`); `false` turns it off when it hides fields a run needs (`pageToken`, `sessionId`, a plain `key` field), leaving `redactKeys` and the value patterns |
 | `captureMessages` | record request and response message bodies (default `true`); `false` keeps metadata, status and error text only |
 
 Absent and `null` mean the default for every optional key; an explicit `0` is
@@ -166,10 +167,13 @@ Redaction replaces values with `[REDACTED]`:
   `access-key`, `accesskey`, `private-key`, `privatekey`, `session`, `jwt`,
   `ocp-apim-subscription-key` or `x-functions-key`; any key ending in `-key` or
   `_key`; any key with an `auth` or `key` segment (split on `-`, `_` and `.`, so
-  `x-auth` matches but `:authority` and `author` do not); and every `redactKeys`
-  entry. A binary key's `-bin` suffix is ignored. Matching is case-insensitive.
+  `x-auth` matches but `:authority` and `author` do not), unless
+  `redactBuiltinKeys` is `false`; and every `redactKeys` entry. A binary key's
+  `-bin` suffix is ignored. Matching is case-insensitive.
 - **By value**, in metadata values, message string values and status error text:
-  a `Bearer <credential>` (the credential is replaced, the scheme kept), a
+  a `Bearer <credential>` (the credential is replaced, the scheme kept; it must
+  look like a token, 20+ characters or 8+ with a digit or one of `-._~+/`, so
+  "the bearer of bad news" is left alone), a
   `Basic <credential>` that decodes to `user:password`, and any JWT-shaped string
   (`eyJ….….…`).
 

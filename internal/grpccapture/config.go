@@ -17,7 +17,7 @@
 // The file is opened for appending without O_CREATE and never through a symlink, so the
 // capability never creates a file or follows a link; the caller pre-creates it. Nothing is
 // written to stdout. Values under credential-bearing metadata keys and message fields (see
-// sensitiveKey in redact.go, plus redactKeys) are replaced with [REDACTED], and bearer / basic
+// sensitiveKey in redact.go, unless redactBuiltinKeys is false, plus redactKeys) are replaced with [REDACTED], and bearer / basic
 // credentials and JWT-shaped strings are masked wherever they appear in metadata values, message
 // bodies and status error text. No list can know every service's secrets, so treat the file as
 // sensitive and review it before it leaves the machine.
@@ -68,9 +68,14 @@ type Config struct {
 	// Exclude lists OK calls that are never kept.
 	Exclude []ExcludeRule `json:"exclude"`
 	// RedactKeys names extra metadata keys and message fields whose values are replaced with
-	// [REDACTED], on top of the built-in credential list. Matched case-insensitively and
-	// exactly; a metadata key's "-bin" suffix is ignored.
+	// [REDACTED], on top of the built-in credential list. Matched whole, ignoring case, '-', '_'
+	// and '.', so card_number also matches protojson's cardNumber; a metadata key's "-bin"
+	// suffix is ignored.
 	RedactKeys []string `json:"redactKeys"`
+	// RedactBuiltinKeys applies the built-in credential key list (sensitiveKey); absent means
+	// true. false turns it off when it hides fields a run needs (pageToken, sessionId, a plain
+	// key field): only RedactKeys and the value patterns then apply.
+	RedactBuiltinKeys *bool `json:"redactBuiltinKeys"`
 	// CaptureMessages records request and response message bodies; absent means true. false
 	// keeps metadata, status and error text only.
 	CaptureMessages *bool `json:"captureMessages"`
@@ -172,7 +177,7 @@ func resolve(c *Config, warn io.Writer) config {
 		maxUniqueSuccess:     intOr(c.MaxSuccess, defaultMaxSuccess),
 		maxUniqueError:       intOr(c.MaxErrors, defaultMaxErrors),
 		maxErrorsPerScenario: intOr(c.MaxErrorsPerScenario, noLimit),
-		redact:               newRedactor(c.RedactKeys),
+		redact:               newRedactor(c.RedactKeys, c.RedactBuiltinKeys == nil || *c.RedactBuiltinKeys),
 		captureMessages:      c.CaptureMessages == nil || *c.CaptureMessages,
 	}
 	for i, r := range c.Exclude {

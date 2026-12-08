@@ -547,7 +547,7 @@ func TestBinaryMetadataIsBase64(t *testing.T) {
 }
 
 func TestRedactKeysAddsKeysAndFields(t *testing.T) {
-	red := newRedactor([]string{"X-Tenant-PIN", "otp-bin", "cardNumber"})
+	red := newRedactor([]string{"X-Tenant-PIN", "otp-bin", "cardNumber"}, true)
 	out, _ := red.metadata(metadata.Pairs("x-tenant-pin", "1234", "otp-bin", "\x01", "x-tenant", "acme"))
 	if out["x-tenant-pin"] != redacted || out["otp-bin"] != redacted || out["x-tenant"] != "acme" {
 		t.Fatalf("metadata %v", out)
@@ -555,6 +555,52 @@ func TestRedactKeysAddsKeysAndFields(t *testing.T) {
 	msg := string(red.message([]byte(`{"cardNumber":"4111","amount":"10"}`)))
 	if msg != `{"amount":"10","cardNumber":"[REDACTED]"}` {
 		t.Fatalf("message %s", msg)
+	}
+}
+
+// A redactKeys entry matches every spelling of the field: protojson writes lowerCamelCase, so
+// card_number must also catch cardNumber (and card-number, CARD_NUMBER).
+func TestRedactKeysMatchProtojsonNames(t *testing.T) {
+	red := newRedactor([]string{"card_number", "x.tenant.pin"}, true)
+	msg := string(red.message([]byte(`{"cardNumber":"4111","card_number":"4111","amount":"10"}`)))
+	if msg != `{"amount":"10","cardNumber":"[REDACTED]","card_number":"[REDACTED]"}` {
+		t.Fatalf("message %s", msg)
+	}
+	if out, _ := red.metadata(metadata.Pairs("x-tenant-pin", "1", "card-number", "2", "cardnumbers", "3")); out["x-tenant-pin"] != redacted || out["card-number"] != redacted || out["cardnumbers"] != "3" {
+		t.Fatalf("metadata %v", out)
+	}
+}
+
+// redactBuiltinKeys: false drops the built-in key list (pageToken, sessionId, key stay visible);
+// redactKeys and the value patterns still apply.
+func TestRedactBuiltinKeysOff(t *testing.T) {
+	env := baseEnv()
+	off := false
+	env.RedactBuiltinKeys, env.RedactKeys = &off, []string{"password"}
+	r, _ := newTestRecorder(t, env)
+	red := r.cfg.redact
+	msg := string(red.message([]byte(`{"nextPageToken":"p2","sessionId":"s1","key":"k","password":"x","note":"Bearer abcdef-123456"}`)))
+	if want := `{"key":"k","nextPageToken":"p2","note":"Bearer [REDACTED]","password":"[REDACTED]","sessionId":"s1"}`; msg != want {
+		t.Fatalf("message\n got %s\nwant %s", msg, want)
+	}
+	if on := resolve(baseEnv(), nil).redact; !on.key("nextPageToken") {
+		t.Fatal("the built-in list must apply by default")
+	}
+}
+
+// "bearer" in prose is not a credential; a token-shaped word after it is.
+func TestBearerPatternSkipsProse(t *testing.T) {
+	red := redactor{}
+	for in, want := range map[string]string{
+		"the bearer of bad news":                   "the bearer of bad news",
+		"Bearer instruments are transferable":      "Bearer instruments are transferable",
+		"auth: Bearer abc.def-123":                 "auth: Bearer [REDACTED]",
+		"Bearer AbCdEfGhIjKlMnOpQrStUvWx":          "Bearer [REDACTED]",
+		"Authorization: bearer 0123456789abcdef==": "Authorization: bearer [REDACTED]",
+	} {
+		if got := red.text(in); got != want {
+			t.Errorf("text(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
@@ -576,7 +622,7 @@ func TestValuePatternsAreRedactedEverywhere(t *testing.T) {
 	r.HandleRPC(ctx, &grpcstats.InPayload{Payload: resp}, c)
 	r.HandleRPC(ctx, &grpcstats.End{}, c)
 	ctx = r.TagRPC(context.Background(), &grpcstats.RPCTagInfo{FullMethodName: "/auth.Login/Login"}, 1)
-	r.HandleRPC(ctx, &grpcstats.End{Error: status.Error(codes.Unauthenticated, "token "+jwt+" rejected for Bearer xyz")}, c)
+	r.HandleRPC(ctx, &grpcstats.End{Error: status.Error(codes.Unauthenticated, "token "+jwt+" rejected for Bearer xyz-7890")}, c)
 
 	out := sink.String()
 	for _, leak := range []string{"hunter2", "t0k", "abc.def-123", "dXNlcjpwYXNz", jwt, "xyz"} {
