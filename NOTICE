@@ -24,11 +24,6 @@ github.com/grafana/xk6-tcp                              AGPL-3.0
 github.com/grafana/xk6-tls                              AGPL-3.0
 github.com/grafana/xk6-client-tracing                   AGPL-3.0
 
-Modified k6 source: binaries built with k6Patches (extensions.json) include k6
-source files modified by BrowserStack, from 2026-12-01, by the patches in
-patches/ (each patch's header names the files it changes and the dates of
-modification). The modified files remain under the AGPL-3.0.
-
 Transitive Go module dependencies are listed, with versions, in each binary's
 build information (`go version -m <binary>`); their licences are those of the
 respective modules.

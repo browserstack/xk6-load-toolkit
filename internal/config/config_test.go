@@ -119,7 +119,7 @@ func TestParseConfig_Rejects(t *testing.T) {
 func TestLoadFromEnv_AbsentMeansEverythingOff(t *testing.T) {
 	t.Setenv(ConfigEnv, "")
 	os.Unsetenv(ConfigEnv)
-	cfg, _, err := loadFromEnv()
+	cfg, err := loadFromEnv()
 	if err != nil || cfg.Sink != nil || cfg.Throughput != nil || cfg.TagFilter != nil {
 		t.Fatalf("cfg=%+v err=%v", cfg, err)
 	}
@@ -130,7 +130,7 @@ func TestLoadFromEnv_UnsetsConfigAndListedKeys(t *testing.T) {
 	t.Setenv("TOOLKIT_TEST_SECRET", "s")
 	t.Setenv("TOOLKIT_TEST_KEEP", "k")
 	t.Setenv(ConfigEnv, `{"version":1,"env":{"unset":["TOOLKIT_TEST_SECRET"]},"throughput":{"podRps":3}}`)
-	cfg, _, err := loadFromEnv()
+	cfg, err := loadFromEnv()
 	if err != nil || cfg.Throughput == nil || cfg.Throughput.PodRPS != 3 {
 		t.Fatalf("cfg=%+v err=%v", cfg, err)
 	}
@@ -152,7 +152,7 @@ func TestLoadFromEnv_InvalidConfig(t *testing.T) {
 	t.Setenv("TOOLKIT_TEST_SECRET", "s")
 	t.Setenv(ConfigEnv, `{"version":1,"env":{"unset":["TOOLKIT_TEST_SECRET"]},"sink":{"transport":{"endpoint":"http://x","table":"t"},"columns":[{"name":"c","from":"computed:nope"}]}}`)
 
-	cfg, _, err := loadFromEnv()
+	cfg, err := loadFromEnv()
 	if cfg != nil || err != errStartup {
 		t.Fatalf("cfg=%+v err=%v, want errStartup", cfg, err)
 	}
@@ -186,7 +186,7 @@ func TestLoadFromEnv_UnsetsListedKeysWhenStrictDecodeFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("TOOLKIT_TEST_SECRET", "s")
 			t.Setenv(ConfigEnv, tc.raw)
-			cfg, _, err := loadFromEnv()
+			cfg, err := loadFromEnv()
 			if cfg != nil || err != tc.wantErr {
 				t.Fatalf("cfg=%v err=%v, want %v", cfg, err, tc.wantErr)
 			}
@@ -205,7 +205,7 @@ func TestLoadFromEnv_UnsetsListedKeysWhenStrictDecodeFails(t *testing.T) {
 func TestLoadFromEnv_UnreadableDocument(t *testing.T) {
 	for _, raw := range []string{`{`, `not json`, `["env"]`, `{"env":{"unset":"K"}}`} {
 		t.Setenv(ConfigEnv, raw)
-		if _, _, err := loadFromEnv(); err != errUnreadable {
+		if _, err := loadFromEnv(); err != errUnreadable {
 			t.Fatalf("%q: err=%v, want errUnreadable", raw, err)
 		}
 	}
@@ -246,7 +246,7 @@ func TestLoadFromEnv_CaseVariantsAndDuplicates(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("TOOLKIT_TEST_SECRET", "s")
 			t.Setenv(ConfigEnv, tc.raw)
-			_, _, err := loadFromEnv()
+			_, err := loadFromEnv()
 			if err != tc.wantErr {
 				t.Fatalf("err=%v, want %v", err, tc.wantErr)
 			}
@@ -260,7 +260,7 @@ func TestLoadFromEnv_CaseVariantsAndDuplicates(t *testing.T) {
 
 // The schedule section is part of the strict configuration schema.
 func TestParseConfig_ScheduleSection(t *testing.T) {
-	cfg, err := Parse([]byte(`{"version":1,"throughput":{"schedule":{"stages":"[{\"fromRps\":1,\"toRps\":1,\"durationSec\":1}]","durationSec":"1","peakRps":"1","t0Ms":"1","warmupSec":2}}}`))
+	cfg, err := Parse([]byte(`{"version":1,"throughput":{"schedule":{"stages":"[]","durationSec":"1","peakRps":"1","t0Ms":"1","warmupSec":2}}}`))
 	if err != nil || cfg.Throughput.Schedule == nil || cfg.Throughput.Schedule.WarmupSec != 2 {
 		t.Fatalf("cfg=%+v err=%v", cfg, err)
 	}
@@ -269,77 +269,6 @@ func TestParseConfig_ScheduleSection(t *testing.T) {
 	}
 	if _, err := Parse([]byte(`{"version":1,"throughput":{"podRps":0}}`)); err == nil {
 		t.Fatal("a flat section still needs podRps >= 1")
-	}
-}
-
-// A schedule that is wrong whatever the time is rejected when the document is loaded, so the run
-// fails at startup. Whether t0Ms is still inside the schedule depends on the clock and is left to
-// the limiter: a t0Ms from 1970 loads.
-func TestParseConfig_ValidatesScheduleAtLoad(t *testing.T) {
-	const stages = `[{\"fromRps\":0,\"toRps\":5,\"durationSec\":10}]`
-	doc := func(stages, duration, peak, t0, extra string) []byte {
-		return []byte(`{"version":1,"throughput":{` + extra + `"schedule":{"stages":"` + stages +
-			`","durationSec":"` + duration + `","peakRps":"` + peak + `","t0Ms":"` + t0 + `"}}}`)
-	}
-	if _, err := Parse(doc(stages, "10", "5", "1", "")); err != nil {
-		t.Fatalf("a schedule whose t0Ms has passed must load (the limiter checks the clock): %v", err)
-	}
-	cases := map[string]struct {
-		raw  []byte
-		want string
-	}{
-		"empty stages":        {doc(`[]`, "10", "5", "1", ""), "1..30"},
-		"malformed stages":    {doc(`[{`, "10", "5", "1", ""), "JSON"},
-		"duration mismatch":   {doc(stages, "11", "5", "1", ""), "durationSec="},
-		"peak mismatch":       {doc(stages, "10", "4", "1", ""), "peakRps="},
-		"all-zero schedule":   {doc(`[{\"fromRps\":0,\"toRps\":0,\"durationSec\":10}]`, "10", "0", "1", ""), "peak"},
-		"t0 not a number":     {doc(stages, "10", "5", "soon", ""), "t0Ms"},
-		"schedule and podRps": {doc(stages, "10", "5", "1", `"podRps":5,`), "podRps"},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			if _, err := Parse(tc.raw); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("err = %v, want it to mention %q", err, tc.want)
-			}
-		})
-	}
-}
-
-// The pacer is registered only for a document with a throughput section, valid or not; a
-// document whose only problem is another section must not register it.
-func TestLoadFromEnv_ReportsTheThroughputSection(t *testing.T) {
-	const badSink = `"sink":{"transport":{"endpoint":"http://x","table":"t"},"columns":[{"name":"c","from":"computed:nope"}]}`
-	cases := map[string]struct {
-		raw     string
-		want    bool
-		wantErr error
-	}{
-		"no section":                     {`{"version":1}`, false, nil},
-		"valid section":                  {`{"version":1,"throughput":{"podRps":5}}`, true, nil},
-		"null section":                   {`{"version":1,"throughput":null}`, false, nil},
-		"invalid section":                {`{"version":1,"throughput":{"podRps":0}}`, true, errStartup},
-		"section of the wrong type":      {`{"version":1,"throughput":{"podRps":"fast"}}`, true, errStartup},
-		"unknown key in the section":     {`{"version":1,"throughput":{"podRps":5,"burst":2}}`, true, errStartup},
-		"case variant, other bad":        {`{"version":1,"Throughput":{"podRps":5},"sinks":{}}`, true, errStartup},
-		"valid section, other bad":       {`{"version":1,"throughput":{"podRps":5},` + badSink + `}`, true, errStartup},
-		"no section, other bad":          {`{"version":1,` + badSink + `}`, false, errStartup},
-		"no section, unknown top key":    {`{"version":1,"sinks":{}}`, false, errStartup},
-		"duplicate, last is null":        {`{"version":1,"throughput":{"podRps":5},"throughput":null,"sinks":{}}`, false, errStartup},
-		"duplicate, last is the section": {`{"version":1,"throughput":null,"throughput":{"podRps":0}}`, true, errStartup},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv(ConfigEnv, tc.raw)
-			_, got, err := loadFromEnv()
-			if got != tc.want || err != tc.wantErr {
-				t.Fatalf("throughput present = %v, err = %v; want %v, %v", got, err, tc.want, tc.wantErr)
-			}
-		})
-	}
-	t.Setenv(ConfigEnv, "")
-	os.Unsetenv(ConfigEnv)
-	if _, got, err := loadFromEnv(); got || err != nil {
-		t.Fatalf("absent document: throughput present = %v, err = %v", got, err)
 	}
 }
 

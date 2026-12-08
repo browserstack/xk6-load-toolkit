@@ -32,15 +32,6 @@ row_has() { grep -F -- "\`$1\`" "$SOURCE" | grep -qF -- "| $2 |"; }
 k6_version="$(jq -r '.k6Version' "$MANIFEST")"
 row_has "go.k6.io/k6/v2" "$k6_version" || fail "k6 $k6_version is not listed"
 
-while IFS= read -r patch; do
-  [[ -n "$patch" ]] || continue
-  grep -qF -- "[\`$patch\`]" "$SOURCE" || fail "k6 patch $patch is not listed"
-  [[ -f "$(dirname "$MANIFEST")/$patch" ]] || fail "k6 patch $patch does not exist"
-done < <(jq -r '(.k6Patches // [])[]' "$MANIFEST")
-listed_patches="$(grep -cE '^\| \[`patches/[^`]+\.patch`\]' "$SOURCE" || true)"
-declared_patches="$(jq '(.k6Patches // []) | length' "$MANIFEST")"
-[[ "$listed_patches" -eq "$declared_patches" ]] || fail "lists $listed_patches k6 patches, the manifest declares $declared_patches"
-
 while IFS='|' read -r module version; do
   row_has "$module" "$version" || fail "$module $version is not listed"
 done < <(jq -r '.extensions[] | select(.version) | "\(.module)|\(.version)"' "$MANIFEST")
