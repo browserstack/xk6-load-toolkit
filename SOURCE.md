@@ -77,6 +77,18 @@ them. The binary records the full list with versions and checksums, and each
 release publishes it as `go-version-m-<arch>.txt` (the output of
 `go version -m k6`).
 
+This module also sets a floor for a few modules it does not use itself, so that
+a security fix reaches the binary before the pinned extension that links the
+module has a release requiring it. The floors are the blank imports in
+[`internal/depfloor`](internal/depfloor/depfloor.go), each with the advisory it
+answers, and their versions are in `go.mod`:
+
+| Module | Floor | Linked by |
+|---|---|---|
+| `go.opentelemetry.io/collector/config/configgrpc` | v1.71.0 | xk6-client-tracing v0.0.10 (which requires v0.153.0) |
+| `go.opentelemetry.io/collector/config/confighttp` | v1.71.0 | xk6-client-tracing v0.0.10 (which requires v0.153.0) |
+| `google.golang.org/grpc` | v1.85.0 | k6 v2.2.0 (which requires v1.83.0); raised by the two floors above |
+
 Each listed module's source is available from the Go module proxy at that
 version (`https://proxy.golang.org/<module>/@v/<version>.zip`) and is under its
 own licence.

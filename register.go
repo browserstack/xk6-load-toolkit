@@ -13,6 +13,7 @@ import (
 	"go.k6.io/k6/v2/output"
 
 	"github.com/browserstack/xk6-load-toolkit/internal/config"
+	_ "github.com/browserstack/xk6-load-toolkit/internal/depfloor" // version floors for modules the pinned extensions link
 	"github.com/browserstack/xk6-load-toolkit/internal/sink"
 	tagfilter "github.com/browserstack/xk6-load-toolkit/internal/tag-filter"
 	"github.com/browserstack/xk6-load-toolkit/internal/throughput"
