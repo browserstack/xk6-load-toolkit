@@ -253,6 +253,7 @@ and the third-party extensions bundled with it, each pinned to one version.
 [xk6](https://github.com/grafana/xk6) (needs Go, xk6 and jq):
 
 ```sh
+export GOTOOLCHAIN="$(awk '$1 == "toolchain" { print $2 }' go.mod)"
 GOOS=linux GOARCH=amd64 ./build.sh --output dist/k6-linux-amd64
 scripts/release-gate.sh --binary dist/k6-linux-amd64 --arch amd64
 ```
@@ -263,9 +264,9 @@ scripts/release-gate.sh --binary dist/k6-linux-amd64 --arch amd64
 version (not replaced) and this module, links no other xk6 module than the
 ones k6 itself requires, links each module in its `FLOORS` list at or above
 the security floor that `internal/depfloor` sets, and was compiled by the Go
-named on the `toolchain` line of `go.mod`. Build with that Go: in an image with
-an older one, `GOTOOLCHAIN=$(awk '$1 == "toolchain" { print $2 }' go.mod)` makes
-go download and use it.
+named on the `toolchain` line of `go.mod`. The exported `GOTOOLCHAIN` above makes
+`build.sh`, xk6 and every go command they run use that Go, downloading it when
+the installed one is older.
 
 ## Distribution
 
