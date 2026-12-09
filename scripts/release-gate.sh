@@ -100,13 +100,23 @@ while read -r module _; do
   [[ "$declared" == *" $module "* || "$k6_requires" == *" $module "* ]] || fail "$module is linked but not declared in the manifest"
 done <<< "$deps"
 
-# at_least <have> <want>: true when version <have> >= <want> (leading "v" ignored).
-at_least() { [[ "$(printf '%s\n%s\n' "${2#v}" "${1#v}" | sort -V | head -n1)" == "${2#v}" ]]; }
+# at_least <have> <want>: true when semver <have> >= release <want>. Compares
+# MAJOR.MINOR.PATCH; a prerelease or pseudo-version of the floor itself
+# (v1.85.0-rc.1, v1.85.0-0.2026...) sorts below that release, so it fails.
+at_least() {
+  local have="${1#v}" want="${2#v}" core
+  have="${have%%+*}"; core="${have%%-*}"
+  [[ "$core" == "$want" ]] && { [[ "$have" == "$core" ]]; return; }
+  [[ "$(printf '%s\n%s\n' "$want" "$core" | sort -V | head -n1)" == "$want" ]]
+}
 for floor in "${FLOORS[@]}"; do
   read -r module want <<< "$floor"
-  read -r _ have _ <<< "$(dep_line "$module")"
-  if [[ -z "${have:-}" ]]; then
+  have=""; replaced=""
+  read -r _ have replaced <<< "$(dep_line "$module")"
+  if [[ -z "$have" ]]; then
     fail "$module is not linked; the security floor $want needs it"
+  elif [[ "$replaced" == "1" ]]; then
+    fail "$module is replaced; the security floor $want needs the module itself"
   elif ! at_least "$have" "$want"; then
     fail "$module linked at $have, below the security floor $want"
   fi

@@ -45,6 +45,14 @@ expect fail "a floored module missing from the binary" \
   --buildinfo "$(edit '$_ = "" if m|collector/config/confighttp\t|')" --arch amd64
 expect pass "a floored module above its floor" \
   --buildinfo "$(edit 's|(\tgoogle.golang.org/grpc\t)v1\.85\.0|${1}v1.86.1|')" --arch amd64
+expect fail "a prerelease of a floor" \
+  --buildinfo "$(edit 's|(\tgoogle.golang.org/grpc\t)v1\.85\.0|${1}v1.85.0-rc.1|')" --arch amd64
+expect fail "a pseudo-version before a floor" \
+  --buildinfo "$(edit 's|(\tgoogle.golang.org/grpc\t)v1\.85\.0|${1}v1.85.0-0.20261201000000-abcdef123456|')" --arch amd64
+expect pass "a prerelease of a version above the floor" \
+  --buildinfo "$(edit 's|(\tgoogle.golang.org/grpc\t)v1\.85\.0|${1}v1.86.0-rc.1|')" --arch amd64
+expect fail "a floored module replaced" \
+  --buildinfo "$(edit 's|^(\tdep\tgoogle.golang.org/grpc\t.*)$|$1\n\t=>\tgoogle.golang.org/grpc\tv1.83.0\th1:x|')" --arch amd64
 expect fail "built with another Go than the go.mod toolchain" \
   --buildinfo "$(edit 's|^(k6-linux-amd64: )go1\.26\.11$|${1}go1.26.8|')" --arch amd64
 printf 'module x\n\ngo 1.26.0\n' > "$tmp/no-toolchain.mod"
