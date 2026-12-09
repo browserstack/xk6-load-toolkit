@@ -261,8 +261,11 @@ scripts/release-gate.sh --binary dist/k6-linux-amd64 --arch amd64
 (`go version -m`) and fails unless it is linux/`<arch>` with CGO off, links
 `go.k6.io/k6/v2` at `k6Version`, links every pinned extension at exactly its
 version (not replaced) and this module, links no other xk6 module than the
-ones k6 itself requires, and links each module in its `FLOORS` list at or above
-the security floor that `internal/depfloor` sets.
+ones k6 itself requires, links each module in its `FLOORS` list at or above
+the security floor that `internal/depfloor` sets, and was compiled by the Go
+named on the `toolchain` line of `go.mod`. Build with that Go: in an image with
+an older one, `GOTOOLCHAIN=$(awk '$1 == "toolchain" { print $2 }' go.mod)` makes
+go download and use it.
 
 ## Distribution
 

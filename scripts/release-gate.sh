@@ -9,8 +9,9 @@
 # linked at the manifest's k6Version; every "version" entry is linked at exactly
 # that version and not replaced; every "repoPath" entry is linked; and no other
 # xk6-* module is linked, except ones k6 itself requires (read from k6's go.mod
-# via `go mod download`, or from --k6-gomod); and every module in FLOORS is
-# linked at or above its floor.
+# via `go mod download`, or from --k6-gomod); every module in FLOORS is linked
+# at or above its floor; and the binary was compiled by the Go toolchain go.mod
+# names on its `toolchain` line (builders set GOTOOLCHAIN to it).
 set -euo pipefail
 
 # Security floors the binary must keep: "<module> <minimum version>". These are
@@ -25,6 +26,7 @@ FLOORS=(
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 MANIFEST="$SCRIPT_DIR/../extensions.json"
+GOMOD="$SCRIPT_DIR/../go.mod"
 BINARY=""; BUILDINFO=""; ARCH=""; K6_GOMOD=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -33,6 +35,7 @@ while [[ $# -gt 0 ]]; do
     --arch) ARCH="$2"; shift 2 ;;
     --manifest) MANIFEST="$2"; shift 2 ;;
     --k6-gomod) K6_GOMOD="$2"; shift 2 ;;
+    --gomod) GOMOD="$2"; shift 2 ;;
     *) echo "release-gate: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -60,6 +63,15 @@ dep_line() { printf '%s\n' "$deps" | awk -v m="$1" '$1 == m { print; exit }'; }
 [[ "$(setting GOOS)" == "linux" ]] || fail "GOOS is '$(setting GOOS)', want linux"
 [[ "$(setting GOARCH)" == "$ARCH" ]] || fail "GOARCH is '$(setting GOARCH)', want $ARCH"
 [[ "$(setting CGO_ENABLED)" == "0" ]] || fail "CGO_ENABLED is '$(setting CGO_ENABLED)', want 0"
+
+# The first line of `go version -m` is "<path>: <go version>".
+go_have="$(printf '%s\n' "$info" | head -n1 | awk '{ print $NF }')"
+go_want="$(awk '$1 == "toolchain" { print $2; exit }' "$GOMOD" 2>/dev/null || true)"
+if [[ -z "$go_want" ]]; then
+  fail "no toolchain line in $GOMOD"
+elif [[ "$go_have" != "$go_want" ]]; then
+  fail "built with $go_have, want $go_want (go.mod toolchain; build with GOTOOLCHAIN=$go_want)"
+fi
 
 k6_want="$(jq -r '.k6Version // ""' "$MANIFEST")"
 k6_line="$(dep_line go.k6.io/k6/v2)"
@@ -104,4 +116,4 @@ if [[ "$errors" -gt 0 ]]; then
   echo "release-gate: $errors check(s) failed for $ARCH" >&2
   exit 1
 fi
-echo "release-gate: OK ($ARCH, k6 $k6_want, $(jq '.extensions | length' "$MANIFEST") extensions)"
+echo "release-gate: OK ($ARCH, $go_have, k6 $k6_want, $(jq '.extensions | length' "$MANIFEST") extensions)"

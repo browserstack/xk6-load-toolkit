@@ -1,4 +1,4 @@
-k6-linux-amd64: go1.26.12
+k6-linux-amd64: go1.26.11
 	path	k6
 	mod	k6	(devel)	
 	dep	buf.build/gen/go/gogo/protobuf/protocolbuffers/go	v1.36.11-20240617172848-e1dbca2775a7.1	h1:redacted

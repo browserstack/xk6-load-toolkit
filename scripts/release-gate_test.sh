@@ -45,6 +45,10 @@ expect fail "a floored module missing from the binary" \
   --buildinfo "$(edit '$_ = "" if m|collector/config/confighttp\t|')" --arch amd64
 expect pass "a floored module above its floor" \
   --buildinfo "$(edit 's|(\tgoogle.golang.org/grpc\t)v1\.85\.0|${1}v1.86.1|')" --arch amd64
+expect fail "built with another Go than the go.mod toolchain" \
+  --buildinfo "$(edit 's|^(k6-linux-amd64: )go1\.26\.11$|${1}go1.26.8|')" --arch amd64
+printf 'module x\n\ngo 1.26.0\n' > "$tmp/no-toolchain.mod"
+expect fail "go.mod without a toolchain line" --buildinfo "$INFO" --gomod "$tmp/no-toolchain.mod" --arch amd64
 
 [[ "$failures" -eq 0 ]] || { echo "$failures release-gate test(s) failed"; exit 1; }
 echo "all release-gate tests passed"

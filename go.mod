@@ -2,6 +2,8 @@ module github.com/browserstack/xk6-load-toolkit
 
 go 1.26.0
 
+toolchain go1.26.11
+
 require (
 	go.k6.io/k6/v2 v2.2.0
 	go.opentelemetry.io/collector/config/configgrpc v1.71.0
