@@ -9,8 +9,19 @@
 # linked at the manifest's k6Version; every "version" entry is linked at exactly
 # that version and not replaced; every "repoPath" entry is linked; and no other
 # xk6-* module is linked, except ones k6 itself requires (read from k6's go.mod
-# via `go mod download`, or from --k6-gomod).
+# via `go mod download`, or from --k6-gomod); and every module in FLOORS is
+# linked at or above its floor.
 set -euo pipefail
+
+# Security floors the binary must keep: "<module> <minimum version>". These are
+# the versions internal/depfloor raises through go.mod, so a later extension bump
+# or `go mod tidy` cannot quietly drop one. Remove a line together with the
+# depfloor import that sets it.
+FLOORS=(
+  "go.opentelemetry.io/collector/config/configgrpc v1.71.0"
+  "go.opentelemetry.io/collector/config/confighttp v1.71.0"
+  "google.golang.org/grpc v1.85.0"
+)
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 MANIFEST="$SCRIPT_DIR/../extensions.json"
@@ -76,6 +87,18 @@ while read -r module _; do
   case "$module" in */xk6-*) ;; *) continue ;; esac
   [[ "$declared" == *" $module "* || "$k6_requires" == *" $module "* ]] || fail "$module is linked but not declared in the manifest"
 done <<< "$deps"
+
+# at_least <have> <want>: true when version <have> >= <want> (leading "v" ignored).
+at_least() { [[ "$(printf '%s\n%s\n' "${2#v}" "${1#v}" | sort -V | head -n1)" == "${2#v}" ]]; }
+for floor in "${FLOORS[@]}"; do
+  read -r module want <<< "$floor"
+  read -r _ have _ <<< "$(dep_line "$module")"
+  if [[ -z "${have:-}" ]]; then
+    fail "$module is not linked; the security floor $want needs it"
+  elif ! at_least "$have" "$want"; then
+    fail "$module linked at $have, below the security floor $want"
+  fi
+done
 
 if [[ "$errors" -gt 0 ]]; then
   echo "release-gate: $errors check(s) failed for $ARCH" >&2

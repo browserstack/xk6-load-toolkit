@@ -37,6 +37,14 @@ expect fail "the toolkit missing from the binary" \
   --buildinfo "$(edit '$_ = "" if m|\tdep\tgithub.com/browserstack/xk6-load-toolkit\t|')" --arch amd64
 expect fail "an undeclared extension linked" \
   --buildinfo "$(edit 's|^(\tdep\tgithub.com/grafana/xk6-tcp\t.*)$|$1\n\tdep\tgithub.com/example/xk6-extra\tv1.0.0\th1:x|')" --arch amd64
+expect fail "a collector config module below its security floor" \
+  --buildinfo "$(edit 's|(collector/config/configgrpc\t)v1\.71\.0|${1}v0.153.0|')" --arch amd64
+expect fail "grpc below its security floor" \
+  --buildinfo "$(edit 's|(\tgoogle.golang.org/grpc\t)v1\.85\.0|${1}v1.83.0|')" --arch amd64
+expect fail "a floored module missing from the binary" \
+  --buildinfo "$(edit '$_ = "" if m|collector/config/confighttp\t|')" --arch amd64
+expect pass "a floored module above its floor" \
+  --buildinfo "$(edit 's|(\tgoogle.golang.org/grpc\t)v1\.85\.0|${1}v1.86.1|')" --arch amd64
 
 [[ "$failures" -eq 0 ]] || { echo "$failures release-gate test(s) failed"; exit 1; }
 echo "all release-gate tests passed"

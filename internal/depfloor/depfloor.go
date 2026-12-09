@@ -13,7 +13,8 @@
 // Each import below names who links the module and which advisory the floor in
 // go.mod answers. Drop an import once the extension that needs it is itself
 // pinned at a release requiring the fixed version, or is removed from
-// extensions.json.
+// extensions.json, and drop its line from FLOORS in scripts/release-gate.sh,
+// which fails any binary linked below these versions.
 package depfloor
 
 import (

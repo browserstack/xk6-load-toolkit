@@ -260,8 +260,9 @@ scripts/release-gate.sh --binary dist/k6-linux-amd64 --arch amd64
 `scripts/release-gate.sh` reads the binary's Go build information
 (`go version -m`) and fails unless it is linux/`<arch>` with CGO off, links
 `go.k6.io/k6/v2` at `k6Version`, links every pinned extension at exactly its
-version (not replaced) and this module, and links no other xk6 module than the
-ones k6 itself requires.
+version (not replaced) and this module, links no other xk6 module than the
+ones k6 itself requires, and links each module in its `FLOORS` list at or above
+the security floor that `internal/depfloor` sets.
 
 ## Distribution
 
