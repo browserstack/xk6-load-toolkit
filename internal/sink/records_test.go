@@ -1,0 +1,122 @@
+package sink
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"go.k6.io/k6/v2/metrics"
+
+	"github.com/browserstack/xk6-load-toolkit/internal/failflag"
+)
+
+func recordsSink(t *testing.T, rc *RecordsConfig) *sink {
+	t.Helper()
+	s, _ := testSink(t, newRecorder(t).srv.URL, func(c *Config) { c.Records = rc })
+	return s
+}
+
+func TestRecords_AbsentSectionWritesNothingAndRaisesNoFlag(t *testing.T) {
+	failflag.Reset()
+	t.Cleanup(failflag.Reset)
+	s := recordsSink(t, nil)
+	reg := metrics.NewRegistry()
+	at := time.Unix(1700000000, 0)
+	s.AddMetricSamples(samples(
+		mkSample(reg, "checks", map[string]string{"check": "ok", "vu": "1", "iter": "0"}, at, 0),
+		mkSample(reg, "http_req_failed", map[string]string{"vu": "1"}, at, 1),
+	))
+	if failflag.IsSet() {
+		t.Fatal("flag raised without a records section")
+	}
+}
+
+func TestRecords_FailureFlagRaisedByFailedCheckOrFailedRequestOnly(t *testing.T) {
+	failflag.Reset()
+	t.Cleanup(failflag.Reset)
+	s := recordsSink(t, &RecordsConfig{FailureFlag: true})
+	reg := metrics.NewRegistry()
+	at := time.Unix(1700000000, 0)
+	s.AddMetricSamples(samples(
+		mkSample(reg, "checks", map[string]string{"check": "ok", "vu": "1"}, at, 1),
+		mkSample(reg, "http_req_failed", map[string]string{"vu": "1"}, at, 0),
+	))
+	if failflag.IsSet() {
+		t.Fatal("flag raised by passing samples")
+	}
+	s.AddMetricSamples(samples(mkSample(reg, "http_req_failed", map[string]string{"vu": "1"}, at, 1)))
+	if !failflag.IsSet() {
+		t.Fatal("flag not raised by a failed request")
+	}
+
+	failflag.Reset()
+	s.AddMetricSamples(samples(mkSample(reg, "checks", map[string]string{"check": "bad", "vu": "1"}, at, 0)))
+	if !failflag.IsSet() {
+		t.Fatal("flag not raised by a failed check")
+	}
+}
+
+func TestRecords_FileHoldsFailedChecksAndRequests(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "records.log")
+	s := recordsSink(t, &RecordsConfig{Path: path})
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	reg := metrics.NewRegistry()
+	at := time.Date(2026, 12, 10, 8, 30, 15, 123_000_000, time.UTC)
+	s.AddMetricSamples(samples(
+		mkSample(reg, "checks", map[string]string{"check": "status is 200", "vu": "3", "iter": "12"}, at, 0),
+		mkSample(reg, "checks", map[string]string{"check": "fine", "vu": "3", "iter": "12"}, at, 1),
+		mkSample(reg, "checks", map[string]string{"check": "two\nlines"}, at, 0),
+		mkSample(reg, "http_req_duration", map[string]string{
+			"method": "GET", "url": "https://user:pw@example.test/a/b?token=secret&x=1#frag", "status": "500",
+		}, at, 12.345),
+	))
+	if err := s.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join([]string{
+		"2026-12-10T08:30:15.123Z ERROR check failed: status is 200 (VU 3, iteration 12)",
+		"2026-12-10T08:30:15.123Z ERROR check failed: two lines (VU ?, iteration ?)",
+		"2026-12-10T08:30:15.123Z DEBUG GET https://example.test/a/b?token=&x= 500 12.35ms",
+		"",
+	}, "\n")
+	if string(got) != want {
+		t.Fatalf("records:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRecords_StartReplacesAStaleFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "records.log")
+	if err := os.WriteFile(path, []byte("stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := recordsSink(t, &RecordsConfig{Path: path})
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); len(got) != 0 {
+		t.Fatalf("stale content kept: %q", got)
+	}
+}
+
+func TestRecords_ConfigIsValidated(t *testing.T) {
+	cfg := testSinkConfig()
+	cfg.Records = &RecordsConfig{}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "sink.records") {
+		t.Fatalf("empty records section: err = %v", err)
+	}
+	cfg.Records = &RecordsConfig{FailureFlag: true}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("flag-only section: %v", err)
+	}
+}

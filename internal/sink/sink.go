@@ -126,6 +126,10 @@ type sink struct {
 	cardinalityHit atomic.Bool
 	seenFlags      []seenFlag
 	seenByMetric   map[string][]*atomic.Bool
+
+	// Records (sink.records): nil recordsCfg means off; records is nil without a path.
+	recordsCfg *RecordsConfig
+	records    *recordWriter
 }
 
 // seenFlag is one summary.keys.seen entry: set once a sample of its metric arrives.
@@ -220,6 +224,8 @@ func newSink(cfg *Config, checks CheckFilter) *sink {
 		}
 	}
 
+	s.recordsCfg = cfg.Records
+
 	if cfg.CheckFilter {
 		s.checkFilter = checks
 		// A fully filtered run reports empty, so the resolved mode is logged.
@@ -302,6 +308,14 @@ func (s *sink) Start() error {
 		}
 	}
 
+	if s.recordsCfg != nil && s.recordsCfg.Path != "" {
+		w, err := openRecords(s.recordsCfg.Path)
+		if err != nil {
+			return fmt.Errorf("open records file: %w", err)
+		}
+		s.records = w
+	}
+
 	s.wg.Add(1)
 	go s.runFlusher()
 	return nil
@@ -310,6 +324,7 @@ func (s *sink) Start() error {
 func (s *sink) Stop() error {
 	close(s.stopCh)
 	s.wg.Wait()
+	s.records.close()
 	flushErr := s.flushAll()
 	// Whatever the final flush could not deliver is lost with the process: a
 	// failed final check insert, or checks never reached because the request
@@ -426,6 +441,9 @@ func (s *sink) AddMetricSamples(sampleContainers []metrics.SampleContainer) {
 			if metricName == checkMetric && s.checkFilter != nil && s.checkFilter.DropsCheck(groupTag, hasGroupTag) {
 				continue
 			}
+			if s.recordsCfg != nil {
+				s.observeRecords(metricName, sample.Time, sample.Value, tags)
+			}
 
 			if s.isDataMetric(metricName) {
 				s.scriptData.mark()
@@ -474,6 +492,7 @@ func (s *sink) runFlusher() {
 	for {
 		select {
 		case <-ticker.C:
+			s.records.flush()
 			if err := s.flushReady(); err != nil {
 				logf("flush error: %v", err)
 			}

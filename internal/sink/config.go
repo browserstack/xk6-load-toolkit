@@ -30,6 +30,9 @@ type Config struct {
 	Hold *HoldConfig `json:"hold,omitempty"`
 	// Summary writes a one-line run summary file at Stop.
 	Summary *SummaryConfig `json:"summary,omitempty"`
+	// Records writes failed-check and request lines to a file and raises the
+	// cross-VU failure flag; absent, neither happens.
+	Records *RecordsConfig `json:"records,omitempty"`
 }
 
 // HoldConfig holds a request row whose request samples carry PendingMetaKey ==
@@ -264,6 +267,9 @@ func (s *Config) Validate() error {
 		}
 	}
 	if err := s.validateJoins(); err != nil {
+		return err
+	}
+	if err := s.Records.validate(); err != nil {
 		return err
 	}
 	return s.validateSummary()

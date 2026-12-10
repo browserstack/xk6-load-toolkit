@@ -1,6 +1,6 @@
 # xk6-load-toolkit
 
-A [k6](https://github.com/grafana/k6) extension with three independent,
+A [k6](https://github.com/grafana/k6) extension with independent,
 configuration-driven capabilities:
 
 | Capability | Registered as | Config section |
@@ -8,6 +8,7 @@ configuration-driven capabilities:
 | Row sink | output `load-toolkit-sink` | `sink` |
 | Request-rate limiter | JS module `k6/x/load-toolkit/throughput` | `throughput` |
 | Tag filter | JS module `k6/x/load-toolkit/tagfilter` | `tagFilter` |
+| Failure flag | JS module `k6/x/load-toolkit/failure` | `sink.records` |
 
 Build it into k6 with [xk6](https://github.com/grafana/xk6):
 
@@ -107,6 +108,7 @@ Rows are posted as `JSONEachRow` to a ClickHouse-HTTP-compatible endpoint
 | `cardinality` | `{maxTimeSeries, exitCode, message, exemptMetrics}`; see below |
 | `hold` | hold a pending request row until its joined result arrives; see below |
 | `summary` | a one-line run summary file written at stop; see below |
+| `records` | failed-check and request lines in a file, and the failure flag; see below |
 
 Every key added after the first release (`correlation.verdictMetric`,
 `correlation.joinMetrics`, `hold`, `summary`, `cardinality.exemptMetrics` and the
@@ -244,6 +246,32 @@ sample.
 (Only the keys this section adds are shown; `columns` would also list the usual
 ones.) The summary then reads, for example,
 `limitHit=0;checksDropped=0;callsSeen=1;unjoined=0;sampleRate=1`.
+
+#### Records and the failure flag
+
+`records` is `{path, failureFlag}`; at least one is required, and without the
+section nothing is written and the flag is never raised.
+
+- `path`: a file replaced at start (never appended to or written through a
+  symlink) and flushed with each batch. One line per failed check and per
+  request, `<UTC time, three fractional digits> <LEVEL> <message>`:
+  `ERROR check failed: <name> (VU <vu>, iteration <iter>)` for a `checks` sample
+  of 0 that passes the check filter, and
+  `DEBUG <METHOD> <url> <status> <ms>ms` for each `http_req_duration` sample,
+  with credentials, fragment and query values removed (keys are kept).
+  Newlines in a check name become spaces. VU and iteration come from the `vu`
+  and `iter` tags, so run k6 with those system tags; a missing one prints `?`.
+  The file has no size cap.
+- `failureFlag`: raises a process-wide flag when a `checks` sample of 0 or an
+  `http_req_failed` sample of 1 reaches the sink. The flag is raised as the
+  sample is delivered to the output, not at the next flush. Read it from any VU:
+
+```js
+import { failed } from 'k6/x/load-toolkit/failure';
+if (failed()) { /* the engine has seen a failure */ }
+```
+
+`failed()` is `false` until then and never goes back to `false` during a run.
 
 ## Building k6 with the bundled extensions
 
