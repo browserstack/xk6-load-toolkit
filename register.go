@@ -1,6 +1,6 @@
 // Package loadtoolkit is a k6 extension with three independently configured
 // capabilities: an output that posts request, WebSocket and check rows as
-// JSONEachRow, a request-rate limiter module and a tag filter module. All
+// JSONEachRow, a request-rate limiter module, a tag filter module and a failure-flag module. All
 // configuration comes from one JSON document in XK6_LOAD_TOOLKIT_CONFIG.
 //
 // The package exports nothing. k6 reaches the capabilities through the
@@ -13,6 +13,7 @@ import (
 	"go.k6.io/k6/v2/output"
 
 	"github.com/browserstack/xk6-load-toolkit/internal/config"
+	"github.com/browserstack/xk6-load-toolkit/internal/failflag"
 	"github.com/browserstack/xk6-load-toolkit/internal/sink"
 	tagfilter "github.com/browserstack/xk6-load-toolkit/internal/tag-filter"
 	"github.com/browserstack/xk6-load-toolkit/internal/throughput"
@@ -27,6 +28,7 @@ func init() {
 	})
 	modules.Register(throughput.ModuleName, throughput.NewModule(config.Throughput))
 	modules.Register(tagfilter.ModuleName, tagfilter.NewModule(config.TagFilter))
+	modules.Register(failflag.ModuleName, &failflag.RootModule{})
 }
 
 // newSink builds the output from the configuration loaded at init. The check
