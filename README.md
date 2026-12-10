@@ -258,7 +258,7 @@ section nothing is written and the flag is never raised.
   `ERROR check failed: <name> (VU <vu>, iteration <iter>)` for a `checks` sample
   of 0 that passes the check filter, and
   `DEBUG <METHOD> <url> <status> <ms>ms` for each `http_req_duration` sample,
-  with credentials, fragment and query values removed (keys are kept).
+  with credentials, fragment and query values removed (keys of `key=value` parts are kept; a part with no `=` is dropped).
   Newlines in a check name become spaces. VU and iteration come from the `vu`
   and `iter` tags, so run k6 with those system tags; a missing one prints `?`.
   The file has no size cap.

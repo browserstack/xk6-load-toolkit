@@ -120,3 +120,20 @@ func TestRecords_ConfigIsValidated(t *testing.T) {
 		t.Fatalf("flag-only section: %v", err)
 	}
 }
+
+func TestStripQueryValues(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://h/p?abc123secret": "https://h/p",
+		"https://h/p?a=1&secret":   "https://h/p?a=",
+		"https://h/p?a=1&&b=2":     "https://h/p?a=&b=",
+		"https://h/p?a=1;tok;b=2":  "https://h/p?a=&b=",
+		"https://h/p?a%3Db=1":      "https://h/p?a%3Db=",
+		"https://h/p?a%3Dsecret":   "https://h/p",
+		"https://h/p?=v&a=":        "https://h/p?=&a=",
+		"https://h/p":              "https://h/p",
+	} {
+		if got := stripQueryValues(in); got != want {
+			t.Errorf("stripQueryValues(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
