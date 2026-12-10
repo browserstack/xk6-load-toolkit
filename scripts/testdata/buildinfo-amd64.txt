@@ -1,4 +1,4 @@
-k6-linux-amd64: go1.26.0
+k6-linux-amd64: go1.26.11
 	path	k6
 	mod	k6	(devel)	
 	dep	buf.build/gen/go/gogo/protobuf/protocolbuffers/go	v1.36.11-20240617172848-e1dbca2775a7.1	h1:redacted
@@ -15,7 +15,7 @@ k6-linux-amd64: go1.26.0
 	dep	github.com/PuerkitoBio/goquery	v1.12.0	h1:redacted
 	dep	github.com/Soontao/goHttpDigestClient	v0.0.0-20170320082612-6d28bb1415c5	h1:redacted
 	dep	github.com/aead/chacha20	v0.0.0-20180709150244-8b13a72661da	h1:redacted
-	dep	github.com/andybalholm/brotli	v1.2.2	h1:redacted
+	dep	github.com/andybalholm/brotli	v1.2.8	h1:redacted
 	dep	github.com/andybalholm/cascadia	v1.3.3	h1:redacted
 	dep	github.com/beorn7/perks	v1.0.1	h1:redacted
 	dep	github.com/brianvoe/gofakeit/v6	v6.28.0	h1:redacted
@@ -84,7 +84,7 @@ k6-linux-amd64: go1.26.0
 	dep	github.com/jhump/protoreflect	v1.18.0	h1:redacted
 	dep	github.com/jhump/protoreflect/v2	v2.0.0-beta.1	h1:redacted
 	dep	github.com/json-iterator/go	v1.1.12	h1:redacted
-	dep	github.com/klauspost/compress	v1.19.1	h1:redacted
+	dep	github.com/klauspost/compress	v1.20.4	h1:redacted
 	dep	github.com/knadh/koanf/maps	v0.1.2	h1:redacted
 	dep	github.com/knadh/koanf/providers/confmap	v1.0.0	h1:redacted
 	dep	github.com/knadh/koanf/v2	v2.3.5	h1:redacted
@@ -128,7 +128,9 @@ k6-linux-amd64: go1.26.0
 	dep	github.com/tidwall/match	v1.1.1	h1:redacted
 	dep	github.com/tidwall/pretty	v1.2.1	h1:redacted
 	dep	github.com/xhit/go-str2duration/v2	v2.1.0	h1:redacted
-	dep	go.k6.io/k6/v2	v2.2.0	h1:redacted
+	dep	go.k6.io/k6/v2	v2.2.0
+	=>	/tmp/xk6-load-toolkit/k6-v2.2.0-patched	(devel)	
+	
 	dep	go.opentelemetry.io/auto/sdk	v1.2.1	h1:redacted
 	dep	go.opentelemetry.io/collector	v0.153.0	h1:redacted
 	dep	go.opentelemetry.io/collector/client	v1.59.0	h1:redacted
@@ -184,13 +186,13 @@ k6-linux-amd64: go1.26.0
 	dep	go.uber.org/multierr	v1.11.0	h1:redacted
 	dep	go.uber.org/zap	v1.28.0	h1:redacted
 	dep	go.yaml.in/yaml/v3	v3.0.4	h1:redacted
-	dep	golang.org/x/crypto	v0.54.0	h1:redacted
+	dep	golang.org/x/crypto	v0.58.0	h1:redacted
 	dep	golang.org/x/crypto/x509roots/fallback	v0.0.0-20260723152544-d701c51f7e4e	h1:redacted
-	dep	golang.org/x/net	v0.57.0	h1:redacted
-	dep	golang.org/x/sync	v0.22.0	h1:redacted
-	dep	golang.org/x/sys	v0.47.0	h1:redacted
-	dep	golang.org/x/term	v0.45.0	h1:redacted
-	dep	golang.org/x/text	v0.40.0	h1:redacted
+	dep	golang.org/x/net	v0.62.0	h1:redacted
+	dep	golang.org/x/sync	v0.24.0	h1:redacted
+	dep	golang.org/x/sys	v0.49.0	h1:redacted
+	dep	golang.org/x/term	v0.47.0	h1:redacted
+	dep	golang.org/x/text	v0.43.0	h1:redacted
 	dep	golang.org/x/time	v0.15.0	h1:redacted
 	dep	google.golang.org/genproto/googleapis/api	v0.0.0-20260720211330-0afa2a65878a	h1:redacted
 	dep	google.golang.org/genproto/googleapis/rpc	v0.0.0-20260720211330-0afa2a65878a	h1:redacted
@@ -203,6 +205,7 @@ k6-linux-amd64: go1.26.0
 	dep	lukechampine.com/frand	v1.4.2	h1:redacted
 	build	-buildmode=exe
 	build	-compiler=gc
+	build	-tags=k6patched,k6patchset_94ae198f4d84caedc278f461036822238a0a0e6d6066171dac1db4bf943c2da7
 	build	-trimpath=true
 	build	CGO_ENABLED=0
 	build	GOARCH=amd64
