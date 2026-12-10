@@ -89,6 +89,18 @@ them. The binary records the full list with versions and checksums, and each
 release publishes it as `go-version-m-<arch>.txt` (the output of
 `go version -m k6`).
 
+This module also sets a floor for a few modules it does not use itself, so that
+a security fix reaches the binary before the pinned extension that links the
+module has a release requiring it. The floors are the blank imports in
+[`internal/depfloor`](internal/depfloor/depfloor.go), each with the advisory it
+answers, and their versions are in `go.mod`:
+
+| Module | Floor | Linked by |
+|---|---|---|
+| `go.opentelemetry.io/collector/config/configgrpc` | v1.71.0 | xk6-client-tracing v0.0.10 (which requires v0.153.0) |
+| `go.opentelemetry.io/collector/config/confighttp` | v1.71.0 | xk6-client-tracing v0.0.10 (which requires v0.153.0) |
+| `google.golang.org/grpc` | v1.85.0 | k6 v2.2.0 (which requires v1.83.0); raised by the two floors above |
+
 Each listed module's source is available from the Go module proxy at that
 version (`https://proxy.golang.org/<module>/@v/<version>.zip`) and is under its
 own licence.
@@ -114,7 +126,7 @@ All in this repository at the same commit:
 | [`extensions.json`](extensions.json) | The manifest: the k6 version, the k6 patches and every extension with its pinned version. |
 | [`build.sh`](build.sh) | Applies the k6 patches to a copy of the pinned k6 source at `/tmp/xk6-load-toolkit/k6-<version>-patched`, turns the manifest into `xk6 build --k6-version … --with <module>@<version> … --replace go.k6.io/k6/v2=<that directory> --build-flags -trimpath --build-flags "-ldflags=-s -w" --build-flags -tags=k6patched,k6patchset_<hash>` (the hash of `k6Version` and the patch files, [`scripts/k6-patch-set-hash.sh`](scripts/k6-patch-set-hash.sh)) and runs it with CGO off. |
 | [`patches/`](patches) | The k6 patches listed above. |
-| [`scripts/release-gate.sh`](scripts/release-gate.sh) | Reads the binary's `go version -m` output and fails unless every pin above is linked at exactly its version, and k6 is replaced by exactly the patched copy, built from exactly the manifest's patches (the `k6patchset_<hash>` tag). |
+| [`scripts/release-gate.sh`](scripts/release-gate.sh) | Reads the binary's `go version -m` output and fails unless every pin above is linked at exactly its version, and k6 is replaced by exactly the patched copy, built from exactly the manifest's patches (the `k6patchset_<hash>` tag), every security floor set by `internal/depfloor` holds, and the binary was built by the Go on `go.mod`'s `toolchain` line. |
 | [`builder.Dockerfile`](builder.Dockerfile) | The reference build: the pinned Go image and xk6, the checkout of a given commit into a given directory, `build.sh`, the release gate, and the `build-info-<arch>.json` and `go-version-m-<arch>.txt` records. |
 | [`.github/workflows/release.yml`](.github/workflows/release.yml) | Runs `builder.Dockerfile` for both architectures at each release tag and attaches its records to the GitHub release. |
 | This file | The toolchain pins and the component list. |

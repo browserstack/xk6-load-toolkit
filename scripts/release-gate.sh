@@ -13,12 +13,25 @@
 # "version" entry is linked at exactly
 # that version and not replaced; every "repoPath" entry is linked; and no other
 # xk6-* module is linked, except ones k6 itself requires (read from k6's go.mod
-# via `go mod download`, or from --k6-gomod).
+# via `go mod download`, or from --k6-gomod); every module in FLOORS is linked
+# at or above its floor; and the binary was compiled by the Go toolchain go.mod
+# names on its `toolchain` line (builders set GOTOOLCHAIN to it).
 set -euo pipefail
+
+# Security floors the binary must keep: "<module> <minimum version>". These are
+# the versions internal/depfloor raises through go.mod, so a later extension bump
+# or `go mod tidy` cannot quietly drop one. Remove a line together with the
+# depfloor import that sets it.
+FLOORS=(
+  "go.opentelemetry.io/collector/config/configgrpc v1.71.0"
+  "go.opentelemetry.io/collector/config/confighttp v1.71.0"
+  "google.golang.org/grpc v1.85.0"
+)
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 MANIFEST="$SCRIPT_DIR/../extensions.json"
 REPO_ROOT="$SCRIPT_DIR/.."
+GOMOD="$REPO_ROOT/go.mod"
 BINARY=""; BUILDINFO=""; ARCH=""; K6_GOMOD=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -28,6 +41,7 @@ while [[ $# -gt 0 ]]; do
     --manifest) MANIFEST="$2"; shift 2 ;;
     --repo-root) REPO_ROOT="$2"; shift 2 ;;
     --k6-gomod) K6_GOMOD="$2"; shift 2 ;;
+    --gomod) GOMOD="$2"; shift 2 ;;
     *) echo "release-gate: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -55,6 +69,15 @@ dep_line() { printf '%s\n' "$deps" | awk -v m="$1" '$1 == m { print; exit }'; }
 [[ "$(setting GOOS)" == "linux" ]] || fail "GOOS is '$(setting GOOS)', want linux"
 [[ "$(setting GOARCH)" == "$ARCH" ]] || fail "GOARCH is '$(setting GOARCH)', want $ARCH"
 [[ "$(setting CGO_ENABLED)" == "0" ]] || fail "CGO_ENABLED is '$(setting CGO_ENABLED)', want 0"
+
+# The first line of `go version -m` is "<path>: <go version>".
+go_have="$(printf '%s\n' "$info" | head -n1 | awk '{ print $NF }')"
+go_want="$(awk '$1 == "toolchain" { print $2; exit }' "$GOMOD" 2>/dev/null || true)"
+if [[ -z "$go_want" ]]; then
+  fail "no toolchain line in $GOMOD"
+elif [[ "$go_have" != "$go_want" ]]; then
+  fail "built with $go_have, want $go_want (go.mod toolchain; build with GOTOOLCHAIN=$go_want)"
+fi
 
 k6_want="$(jq -r '.k6Version // ""' "$MANIFEST")"
 k6_line="$(dep_line go.k6.io/k6/v2)"
@@ -102,8 +125,30 @@ while read -r module _; do
   [[ "$declared" == *" $module "* || "$k6_requires" == *" $module "* ]] || fail "$module is linked but not declared in the manifest"
 done <<< "$deps"
 
+# at_least <have> <want>: true when semver <have> >= release <want>. Compares
+# MAJOR.MINOR.PATCH; a prerelease or pseudo-version of the floor itself
+# (v1.85.0-rc.1, v1.85.0-0.2026...) sorts below that release, so it fails.
+at_least() {
+  local have="${1#v}" want="${2#v}" core
+  have="${have%%+*}"; core="${have%%-*}"
+  [[ "$core" == "$want" ]] && { [[ "$have" == "$core" ]]; return; }
+  [[ "$(printf '%s\n%s\n' "$want" "$core" | sort -V | head -n1)" == "$want" ]]
+}
+for floor in "${FLOORS[@]}"; do
+  read -r module want <<< "$floor"
+  have=""; replaced=""
+  read -r _ have replaced <<< "$(dep_line "$module")"
+  if [[ -z "$have" ]]; then
+    fail "$module is not linked; the security floor $want needs it"
+  elif [[ "$replaced" == "1" ]]; then
+    fail "$module is replaced; the security floor $want needs the module itself"
+  elif ! at_least "$have" "$want"; then
+    fail "$module linked at $have, below the security floor $want"
+  fi
+done
+
 if [[ "$errors" -gt 0 ]]; then
   echo "release-gate: $errors check(s) failed for $ARCH" >&2
   exit 1
 fi
-echo "release-gate: OK ($ARCH, k6 $k6_want, $(jq '.extensions | length' "$MANIFEST") extensions)"
+echo "release-gate: OK ($ARCH, $go_have, k6 $k6_want, $(jq '.extensions | length' "$MANIFEST") extensions)"

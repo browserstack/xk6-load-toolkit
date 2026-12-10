@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # check-source-md.sh — fail when SOURCE.md no longer lists what the build uses:
 # the manifest's k6 version, every k6 patch, every pinned extension at its
-# version, the Go version CI builds with, and the Go image and xk6 version
-# builder.Dockerfile builds the release records with.
+# version, the Go version CI builds with (which go.mod's toolchain line must
+# name), and the Go image and xk6 version builder.Dockerfile builds the
+# release records with.
 #
 #   scripts/check-source-md.sh [--manifest extensions.json] [--source SOURCE.md]
 #     [--ci .github/workflows/ci.yml] [--builder builder.Dockerfile]
@@ -52,6 +53,8 @@ pinned="$(jq '[.extensions[] | select(.version)] | length' "$MANIFEST")"
 go_version="$(sed -nE 's/.*go-version: "([0-9.]+)".*/\1/p' "$CI" | head -1)"
 [[ -n "$go_version" ]] || fail "no go-version in $CI"
 grep -qF "go${go_version}," "$SOURCE" || fail "Go toolchain go${go_version} (from $CI) is not listed"
+toolchain="$(awk '$1 == "toolchain" { print $2; exit }' "$ROOT/go.mod")"
+[[ "$toolchain" == "go${go_version}" ]] || fail "go.mod toolchain '${toolchain:-<missing>}' is not go${go_version} (from $CI)"
 
 go_image="$(sed -nE 's/^FROM .*(golang:[^ ]+@sha256:[0-9a-f]{64}).*/\1/p' "$BUILDER" | head -1)"
 [[ -n "$go_image" ]] || fail "no pinned golang image in $BUILDER"
