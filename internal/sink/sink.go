@@ -132,6 +132,10 @@ type sink struct {
 	// Records (sink.records): nil recordsCfg means off; records is nil without a path.
 	recordsCfg *RecordsConfig
 	records    *recordWriter
+	// checksPassed counts passed check samples that passed the check filter;
+	// checksPassedWritten is the count last written to the records file.
+	checksPassed        atomic.Int64
+	checksPassedWritten int64
 }
 
 // seenFlag is one summary.keys.seen entry: set once a sample of its metric arrives.
@@ -329,6 +333,7 @@ func (s *sink) Start() error {
 func (s *sink) Stop() error {
 	close(s.stopCh)
 	s.wg.Wait()
+	s.writeChecksPassed()
 	s.records.close()
 	flushErr := s.flushAll()
 	// Whatever the final flush could not deliver is lost with the process: a
@@ -497,6 +502,7 @@ func (s *sink) runFlusher() {
 	for {
 		select {
 		case <-ticker.C:
+			s.writeChecksPassed()
 			s.records.flush()
 			if err := s.flushReady(); err != nil {
 				logf("flush error: %v", err)

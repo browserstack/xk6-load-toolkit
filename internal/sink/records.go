@@ -16,6 +16,7 @@ import (
 const (
 	checkFailedLevel      = "ERROR"
 	requestLevel          = "DEBUG"
+	checksPassedLevel     = "INFO"
 	httpReqDurationMetric = "http_req_duration"
 	httpReqFailedMetric   = "http_req_failed"
 	recordTimeLayout      = "2006-01-02T15:04:05.000Z"
@@ -24,7 +25,8 @@ const (
 // RecordsConfig turns on the per-sample records and the cross-VU failure flag.
 // Either key alone is valid; with neither, the section is an error.
 type RecordsConfig struct {
-	// Path receives one line per failed check (ERROR) and per request (DEBUG):
+	// Path receives one line per failed check (ERROR) and per request (DEBUG),
+	// and the running count of passed checks (INFO) at each flush where it rose:
 	// "<UTC time, three fractional digits> <LEVEL> <message>".
 	Path string `json:"path,omitempty"`
 	// FailureFlag raises the failure flag, read by the k6/x/load-toolkit/failure
@@ -105,6 +107,7 @@ func (s *sink) observeRecords(metric string, at time.Time, value float64, tags m
 	switch metric {
 	case s.cfg.Correlation.CheckMetric:
 		if value != 0 {
+			s.checksPassed.Add(1)
 			return
 		}
 		s.records.write(at, checkFailedLevel, "check failed: "+oneLine(tags["check"]))
@@ -120,6 +123,18 @@ func (s *sink) observeRecords(metric string, at time.Time, value float64, tags m
 		s.records.write(at, requestLevel, fmt.Sprintf("%s %s %s %.2fms",
 			tags["method"], stripQueryValues(nonEmpty(tags["url"], tags["name"])), tags["status"], value))
 	}
+}
+
+// writeChecksPassed appends the running count of passed checks when it rose
+// since the last such line: one line per flush, never one per check. Called
+// by the flusher and, once it has stopped, by Stop.
+func (s *sink) writeChecksPassed() {
+	n := s.checksPassed.Load()
+	if n == s.checksPassedWritten {
+		return
+	}
+	s.checksPassedWritten = n
+	s.records.write(time.Now(), checksPassedLevel, fmt.Sprintf("checks passed: %d", n))
 }
 
 // raiseFailure raises the flag (creating the shared marker first) after the

@@ -3,6 +3,7 @@ package sink
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -81,14 +82,17 @@ func TestRecords_FileHoldsFailedChecksAndRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The passed check has no line of its own; the count written at stop is
+	// stamped with the stop time, so only its message is compared.
+	lines := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n")
+	body, count := strings.Join(lines[:len(lines)-1], "\n"), lines[len(lines)-1]
 	want := strings.Join([]string{
 		"2026-12-10T08:30:15.123Z ERROR check failed: status is 200",
 		"2026-12-10T08:30:15.123Z ERROR check failed: two lines",
 		"2026-12-10T08:30:15.123Z DEBUG GET https://example.test/a/b?token&x 500 12.35ms",
-		"",
 	}, "\n")
-	if string(got) != want {
-		t.Fatalf("records:\n%s\nwant:\n%s", got, want)
+	if body != want || !regexp.MustCompile(`^\S+Z INFO checks passed: 1$`).MatchString(count) {
+		t.Fatalf("records:\n%s\nwant:\n%s\n<stop time> INFO checks passed: 1", got, want)
 	}
 }
 

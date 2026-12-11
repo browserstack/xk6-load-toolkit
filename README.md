@@ -108,7 +108,7 @@ Rows are posted as `JSONEachRow` to a ClickHouse-HTTP-compatible endpoint
 | `cardinality` | `{maxTimeSeries, exitCode, message, exemptMetrics}`; see below |
 | `hold` | hold a pending request row until its joined result arrives; see below |
 | `summary` | a one-line run summary file written at stop; see below |
-| `records` | failed-check and request lines in a file, and the failure flag; see below |
+| `records` | failed-check and request lines and the passed-check count in a file, and the failure flag; see below |
 
 Every key added after the first release (`correlation.verdictMetric`,
 `correlation.joinMetrics`, `hold`, `summary`, `cardinality.exemptMetrics` and the
@@ -260,7 +260,10 @@ section nothing is written and the flag is never raised.
   `http_req_failed` sample of 1, and
   `DEBUG <METHOD> <url> <status> <ms>ms` for each `http_req_duration` sample,
   with credentials, fragment and query values removed (`?a=1&b=2` becomes `?a&b`; a part with no `=` is dropped).
-  Newlines in a check name become spaces.
+  Newlines in a check name become spaces. Passed checks get no line of their
+  own: `INFO checks passed: <n>` carries the running count of `checks` samples
+  of 1 that pass the check filter, written at each flush where it rose and once
+  more at stop, so the last such line holds the run's total.
   The file has no size cap.
 - `failureFlag`: raises a process-wide flag when a `checks` sample of 0 or an
   `http_req_failed` sample of 1 reaches the sink. The flag is raised as the
