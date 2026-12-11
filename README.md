@@ -253,6 +253,7 @@ and the third-party extensions bundled with it, each pinned to one version.
 [xk6](https://github.com/grafana/xk6) (needs Go, xk6 and jq):
 
 ```sh
+export GOTOOLCHAIN="$(awk '$1 == "toolchain" { print $2 }' go.mod)"
 GOOS=linux GOARCH=amd64 ./build.sh --output dist/k6-linux-amd64
 scripts/release-gate.sh --binary dist/k6-linux-amd64 --arch amd64
 ```
@@ -260,8 +261,12 @@ scripts/release-gate.sh --binary dist/k6-linux-amd64 --arch amd64
 `scripts/release-gate.sh` reads the binary's Go build information
 (`go version -m`) and fails unless it is linux/`<arch>` with CGO off, links
 `go.k6.io/k6/v2` at `k6Version`, links every pinned extension at exactly its
-version (not replaced) and this module, and links no other xk6 module than the
-ones k6 itself requires.
+version (not replaced) and this module, links no other xk6 module than the
+ones k6 itself requires, links each module in its `FLOORS` list at or above
+the security floor that `internal/depfloor` sets, and was compiled by the Go
+named on the `toolchain` line of `go.mod`. The exported `GOTOOLCHAIN` above makes
+`build.sh`, xk6 and every go command they run use that Go, downloading it when
+the installed one is older.
 
 ## Distribution
 
