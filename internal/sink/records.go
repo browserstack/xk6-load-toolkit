@@ -101,21 +101,29 @@ func (s *sink) observeRecords(metric string, at time.Time, value float64, tags m
 		if value != 0 {
 			return
 		}
-		s.raiseFailure()
 		s.records.write(at, checkFailedLevel, fmt.Sprintf("check failed: %s (VU %s, iteration %s)",
 			oneLine(tags["check"]), orQuestion(tags["vu"]), orQuestion(tags["iter"])))
+		s.raiseFailure()
 	case httpReqFailedMetric:
-		if value != 0 {
-			s.raiseFailure()
+		if value == 0 {
+			return
 		}
+		s.records.write(at, checkFailedLevel, fmt.Sprintf("request failed: %s %s %s (VU %s, iteration %s)",
+			tags["method"], stripQueryValues(nonEmpty(tags["url"], tags["name"])), orQuestion(tags["status"]),
+			orQuestion(tags["vu"]), orQuestion(tags["iter"])))
+		s.raiseFailure()
 	case httpReqDurationMetric:
 		s.records.write(at, requestLevel, fmt.Sprintf("%s %s %s %.2fms",
 			tags["method"], stripQueryValues(nonEmpty(tags["url"], tags["name"])), tags["status"], value))
 	}
 }
 
+// raiseFailure raises the flag after the failure record that caused it is on
+// disk, so a reader of the records file that sees a flag-driven line has
+// already been able to read that failure. Later failures stay buffered.
 func (s *sink) raiseFailure() {
-	if s.recordsCfg.FailureFlag {
+	if s.recordsCfg.FailureFlag && !failflag.IsSet() {
+		s.records.flush()
 		failflag.Set()
 	}
 }

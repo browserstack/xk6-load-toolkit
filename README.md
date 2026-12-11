@@ -256,7 +256,9 @@ section nothing is written and the flag is never raised.
   symlink) and flushed with each batch. One line per failed check and per
   request, `<UTC time, three fractional digits> <LEVEL> <message>`:
   `ERROR check failed: <name> (VU <vu>, iteration <iter>)` for a `checks` sample
-  of 0 that passes the check filter, and
+  of 0 that passes the check filter,
+  `ERROR request failed: <METHOD> <url> <status> (VU <vu>, iteration <iter>)` for an
+  `http_req_failed` sample of 1, and
   `DEBUG <METHOD> <url> <status> <ms>ms` for each `http_req_duration` sample,
   with credentials, fragment and query values removed (keys of `key=value` parts are kept; a part with no `=` is dropped).
   Newlines in a check name become spaces. VU and iteration come from the `vu`
@@ -264,7 +266,10 @@ section nothing is written and the flag is never raised.
   The file has no size cap.
 - `failureFlag`: raises a process-wide flag when a `checks` sample of 0 or an
   `http_req_failed` sample of 1 reaches the sink. The flag is raised as the
-  sample is delivered to the output, not at the next flush. Read it from any VU:
+  sample is delivered to the output, not at the next flush. With `path` set, the
+  failure line that raises it is written and flushed to the file first, so a
+  reader that sees anything the flag caused can already read that line. Read it
+  from any VU:
 
 ```js
 import { failed } from 'k6/x/load-toolkit/failure';
