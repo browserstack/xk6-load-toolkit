@@ -1,5 +1,9 @@
 {
   "k6Version": "v2.2.0",
+  "k6Patches": [
+    "patches/k6-grpc-deadline.patch",
+    "patches/k6-grpc-capture.patch"
+  ],
   "extensions": [
     {
       "name": "load-toolkit",
