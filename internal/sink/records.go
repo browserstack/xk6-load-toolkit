@@ -30,11 +30,17 @@ type RecordsConfig struct {
 	// FailureFlag raises the failure flag, read by the k6/x/load-toolkit/failure
 	// module, when a failed check or a failed request reaches the sink.
 	FailureFlag bool `json:"failureFlag,omitempty"`
+	// FailureMarker shares the flag between k6 processes on one host: the first
+	// failure creates this file, and the flag also reads true once it exists.
+	FailureMarker string `json:"failureMarker,omitempty"`
 }
 
 func (r *RecordsConfig) validate() error {
 	if r != nil && r.Path == "" && !r.FailureFlag {
 		return fmt.Errorf("sink.records: set path, failureFlag or both")
+	}
+	if r != nil && r.FailureMarker != "" && !r.FailureFlag {
+		return fmt.Errorf("sink.records: failureMarker needs failureFlag")
 	}
 	return nil
 }
@@ -116,13 +122,16 @@ func (s *sink) observeRecords(metric string, at time.Time, value float64, tags m
 	}
 }
 
-// raiseFailure raises the flag after the failure record that caused it is on
-// disk, so a reader of the records file that sees a flag-driven line has
-// already been able to read that failure. Later failures stay buffered.
+// raiseFailure raises the flag (creating the shared marker first) after the
+// failure record that caused it is on disk, so a reader of the records files
+// that sees a flag-driven line has already been able to read that failure.
+// Later failures stay buffered.
 func (s *sink) raiseFailure() {
 	if s.recordsCfg.FailureFlag && !failflag.IsSet() {
 		s.records.flush()
-		failflag.Set()
+		if err := failflag.Set(); err != nil {
+			logf("failed to create the failure marker: %v", err)
+		}
 	}
 }
 

@@ -18,6 +18,8 @@ import (
 	"go.k6.io/k6/v2/errext/exitcodes"
 	"go.k6.io/k6/v2/metrics"
 	"go.k6.io/k6/v2/output"
+
+	"github.com/browserstack/xk6-load-toolkit/internal/failflag"
 )
 
 // Name is the value passed to `k6 run --out`.
@@ -308,6 +310,9 @@ func (s *sink) Start() error {
 		}
 	}
 
+	if s.recordsCfg != nil && s.recordsCfg.FailureFlag && s.recordsCfg.FailureMarker != "" {
+		failflag.ShareThrough(s.recordsCfg.FailureMarker)
+	}
 	if s.recordsCfg != nil && s.recordsCfg.Path != "" {
 		w, err := openRecords(s.recordsCfg.Path)
 		if err != nil {

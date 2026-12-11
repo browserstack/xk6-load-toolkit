@@ -276,6 +276,12 @@ if (failed()) { /* the engine has seen a failure */ }
 
 `failed()` is `false` until then and never goes back to `false` during a run.
 
+- `failureMarker` (with `failureFlag`): a file path shared by every k6 process
+  on the host. The first failure creates it (after the failure line is flushed
+  to `path`), and `failed()` also turns `true` once any process has created it,
+  checked at most every 250 ms. The file is never removed or followed through a
+  symlink; start each run with it absent.
+
 ## Building k6 with the bundled extensions
 
 `extensions.json` lists the k6 version (`k6Version`), this module (`repoPath: "."`)
