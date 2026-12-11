@@ -101,16 +101,14 @@ func (s *sink) observeRecords(metric string, at time.Time, value float64, tags m
 		if value != 0 {
 			return
 		}
-		s.records.write(at, checkFailedLevel, fmt.Sprintf("check failed: %s (VU %s, iteration %s)",
-			oneLine(tags["check"]), orQuestion(tags["vu"]), orQuestion(tags["iter"])))
+		s.records.write(at, checkFailedLevel, "check failed: "+oneLine(tags["check"]))
 		s.raiseFailure()
 	case httpReqFailedMetric:
 		if value == 0 {
 			return
 		}
-		s.records.write(at, checkFailedLevel, fmt.Sprintf("request failed: %s %s %s (VU %s, iteration %s)",
-			tags["method"], stripQueryValues(nonEmpty(tags["url"], tags["name"])), orQuestion(tags["status"]),
-			orQuestion(tags["vu"]), orQuestion(tags["iter"])))
+		s.records.write(at, checkFailedLevel, fmt.Sprintf("request failed: %s %s %s",
+			tags["method"], stripQueryValues(nonEmpty(tags["url"], tags["name"])), tags["status"]))
 		s.raiseFailure()
 	case httpReqDurationMetric:
 		s.records.write(at, requestLevel, fmt.Sprintf("%s %s %s %.2fms",
@@ -133,15 +131,8 @@ func oneLine(v string) string {
 	return strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(v)
 }
 
-func orQuestion(v string) string {
-	if v == "" {
-		return "?"
-	}
-	return v
-}
-
 // stripQueryValues drops credentials, the fragment and every query value,
-// keeping the keys of "key=value" parts. A part with no literal '=' could be a
+// keeping only the names of "key=value" parts ("?a=1&b=2" becomes "?a&b"). A part with no literal '=' could be a
 // bare secret, so it is dropped, as is an empty part; '&' and ';' both separate
 // parts. A URL that does not parse is cut at '?'.
 func stripQueryValues(raw string) string {
@@ -154,7 +145,7 @@ func stripQueryValues(raw string) string {
 	var keys []string
 	for _, part := range strings.FieldsFunc(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
 		if key, _, ok := strings.Cut(part, "="); ok {
-			keys = append(keys, key+"=")
+			keys = append(keys, key)
 		}
 	}
 	u.RawQuery = strings.Join(keys, "&")

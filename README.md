@@ -255,14 +255,12 @@ section nothing is written and the flag is never raised.
 - `path`: a file replaced at start (never appended to or written through a
   symlink) and flushed with each batch. One line per failed check and per
   request, `<UTC time, three fractional digits> <LEVEL> <message>`:
-  `ERROR check failed: <name> (VU <vu>, iteration <iter>)` for a `checks` sample
-  of 0 that passes the check filter,
-  `ERROR request failed: <METHOD> <url> <status> (VU <vu>, iteration <iter>)` for an
+  `ERROR check failed: <name>` for a `checks` sample of 0 that passes the
+  check filter, `ERROR request failed: <METHOD> <url> <status>` for an
   `http_req_failed` sample of 1, and
   `DEBUG <METHOD> <url> <status> <ms>ms` for each `http_req_duration` sample,
-  with credentials, fragment and query values removed (keys of `key=value` parts are kept; a part with no `=` is dropped).
-  Newlines in a check name become spaces. VU and iteration come from the `vu`
-  and `iter` tags, so run k6 with those system tags; a missing one prints `?`.
+  with credentials, fragment and query values removed (`?a=1&b=2` becomes `?a&b`; a part with no `=` is dropped).
+  Newlines in a check name become spaces.
   The file has no size cap.
 - `failureFlag`: raises a process-wide flag when a `checks` sample of 0 or an
   `http_req_failed` sample of 1 reaches the sink. The flag is raised as the
