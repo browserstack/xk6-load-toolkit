@@ -82,9 +82,9 @@ func TestRecords_FileHoldsFailedChecksAndRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := strings.Join([]string{
-		"2026-12-10T08:30:15.123Z ERROR check failed: status is 200 (VU 3, iteration 12)",
-		"2026-12-10T08:30:15.123Z ERROR check failed: two lines (VU ?, iteration ?)",
-		"2026-12-10T08:30:15.123Z DEBUG GET https://example.test/a/b?token=&x= 500 12.35ms",
+		"2026-12-10T08:30:15.123Z ERROR check failed: status is 200",
+		"2026-12-10T08:30:15.123Z ERROR check failed: two lines",
+		"2026-12-10T08:30:15.123Z DEBUG GET https://example.test/a/b?token&x 500 12.35ms",
 		"",
 	}, "\n")
 	if string(got) != want {
@@ -119,17 +119,56 @@ func TestRecords_ConfigIsValidated(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("flag-only section: %v", err)
 	}
+	cfg.Records = &RecordsConfig{Path: "/r.log", FailureMarker: "/failed.marker"}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "failureMarker needs failureFlag") {
+		t.Fatalf("marker without the flag: err = %v", err)
+	}
+}
+
+func TestRecords_FirstFailureWritesItsRecordThenCreatesTheMarker(t *testing.T) {
+	failflag.Reset()
+	t.Cleanup(failflag.Reset)
+	dir := t.TempDir()
+	path, marker := filepath.Join(dir, "records.log"), filepath.Join(dir, "failed.marker")
+	s := recordsSink(t, &RecordsConfig{Path: path, FailureFlag: true, FailureMarker: marker})
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	reg := metrics.NewRegistry()
+	at := time.Date(2026, 12, 10, 8, 30, 15, 123_000_000, time.UTC)
+
+	s.AddMetricSamples(samples(mkSample(reg, "checks", map[string]string{"check": "ok"}, at, 1)))
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Fatalf("marker created before any failure: %v", err)
+	}
+
+	s.AddMetricSamples(samples(mkSample(reg, "http_req_failed", map[string]string{
+		"method": "GET", "url": "https://example.test/p?session=s3cr3t;tok", "status": "500",
+	}, at, 1)))
+	if _, err := os.Lstat(marker); err != nil {
+		t.Fatalf("marker not created by the first failure: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "2026-12-10T08:30:15.123Z ERROR request failed: GET https://example.test/p?session 500\n"; string(got) != want {
+		t.Fatalf("records before the next flush = %q, want %q", got, want)
+	}
+	if err := s.Stop(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestStripQueryValues(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://h/p?abc123secret": "https://h/p",
-		"https://h/p?a=1&secret":   "https://h/p?a=",
-		"https://h/p?a=1&&b=2":     "https://h/p?a=&b=",
-		"https://h/p?a=1;tok;b=2":  "https://h/p?a=&b=",
-		"https://h/p?a%3Db=1":      "https://h/p?a%3Db=",
+		"https://h/p?a=1&secret":   "https://h/p?a",
+		"https://h/p?a=1&&b=2":     "https://h/p?a&b",
+		"https://h/p?a=1;tok;b=2":  "https://h/p?a&b",
+		"https://h/p?a%3Db=1":      "https://h/p?a%3Db",
 		"https://h/p?a%3Dsecret":   "https://h/p",
-		"https://h/p?=v&a=":        "https://h/p?=&a=",
+		"https://h/p?=v&a=":        "https://h/p?&a",
 		"https://h/p":              "https://h/p",
 	} {
 		if got := stripQueryValues(in); got != want {

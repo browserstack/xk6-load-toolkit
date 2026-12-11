@@ -66,8 +66,13 @@ func IsSet() bool {
 	return true
 }
 
-// Reset lowers the flag; for tests, since the flag is process-wide.
-func Reset() { failed.Store(false) }
+// Reset lowers the flag and stops sharing it; for tests, since the flag is
+// process-wide.
+func Reset() {
+	failed.Store(false)
+	marker.Store(nil)
+	nextCheck.Store(0)
+}
 
 // RootModule exposes the flag to JS as the named export failed(); it needs no configuration.
 type RootModule struct{}
