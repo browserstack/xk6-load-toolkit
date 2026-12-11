@@ -259,8 +259,7 @@ section nothing is written and the flag is never raised.
   check filter, `ERROR request failed: <METHOD> <url> <status>` for an
   `http_req_failed` sample of 1, and
   `DEBUG <METHOD> <url> <status> <ms>ms` for each `http_req_duration` sample,
-  with credentials, fragment and query values removed (`?a=1;flag;b=2` becomes
-  `?a&flag&b`: a part with no `=` stays as a name).
+  with credentials, fragment and query values removed (`?a=1&b=2` becomes `?a&b`; a part with no `=` is dropped).
   Newlines in a check name become spaces.
   The file has no size cap.
 - `failureFlag`: raises a process-wide flag when a `checks` sample of 0 or an

@@ -141,9 +141,9 @@ func oneLine(v string) string {
 }
 
 // stripQueryValues drops credentials, the fragment and every query value,
-// keeping only each part's name ("?a=1;flag;b=2" becomes "?a&flag&b"). A part
-// with no literal '=' is kept whole as a name; an empty name is dropped. '&' and
-// ';' both separate parts. A URL that does not parse is cut at '?'.
+// keeping only the names of "key=value" parts ("?a=1&b=2" becomes "?a&b"). A part with no literal '=' could be a
+// bare secret, so it is dropped, as is an empty part; '&' and ';' both separate
+// parts. A URL that does not parse is cut at '?'.
 func stripQueryValues(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -153,7 +153,7 @@ func stripQueryValues(raw string) string {
 	u.User, u.Fragment, u.RawFragment = nil, "", ""
 	var keys []string
 	for _, part := range strings.FieldsFunc(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
-		if key, _, _ := strings.Cut(part, "="); key != "" {
+		if key, _, ok := strings.Cut(part, "="); ok {
 			keys = append(keys, key)
 		}
 	}
