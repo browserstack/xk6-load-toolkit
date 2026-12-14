@@ -110,6 +110,40 @@ func TestScheduleFromConfig(t *testing.T) {
 	}
 }
 
+// Config.Validate (run when the document loads) rejects every schedule mistake that does not
+// depend on the clock, so those fail at startup; limiterFromConfig adds only the t0Ms window.
+func TestValidateChecksTheScheduleExceptTheClock(t *testing.T) {
+	good := ScheduleConfig{
+		Stages:      `[{"fromRps":0,"toRps":50,"durationSec":60}]`,
+		PeakRps:     "50",
+		DurationSec: "60",
+		T0Ms:        strconv.FormatInt(time.Now().UnixMilli(), 10),
+	}
+	if err := (&Config{Schedule: &good}).Validate(); err != nil {
+		t.Fatalf("valid schedule: %v", err)
+	}
+	stale := good
+	stale.T0Ms = strconv.FormatInt(time.Now().Add(-time.Hour).UnixMilli(), 10)
+	if err := (&Config{Schedule: &stale}).Validate(); err != nil {
+		t.Fatalf("Validate must not read the clock: %v", err)
+	}
+	if _, err := limiterFromConfig(&Config{Schedule: &stale}); err == nil || !strings.Contains(err.Error(), "t0Ms") {
+		t.Fatalf("limiterFromConfig on a stale t0Ms: %v, want the t0Ms error", err)
+	}
+	for name, edit := range map[string]func(*ScheduleConfig){
+		"stages":   func(c *ScheduleConfig) { c.Stages = `[]` },
+		"duration": func(c *ScheduleConfig) { c.DurationSec = "61" },
+		"peak":     func(c *ScheduleConfig) { c.PeakRps = "49" },
+		"t0Ms":     func(c *ScheduleConfig) { c.T0Ms = "later" },
+	} {
+		bad := good
+		edit(&bad)
+		if err := (&Config{Schedule: &bad}).Validate(); err == nil {
+			t.Errorf("bad %s: Validate accepted it", name)
+		}
+	}
+}
+
 // The warm-up only shifts the stage log; a non-positive value means none.
 func TestScheduleWarmup(t *testing.T) {
 	base := ScheduleConfig{

@@ -26,13 +26,55 @@ jobs:
           cache: true
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      # The gRPC hooks exist only in the patched k6 (see patches/); the code
+      # using them needs -tags k6patched, so these steps build against stock k6
+      # and the patched-build job compiles the hooked code.
       - name: go vet
         run: go vet ./...
       - name: go test
         run: go test -race -count=1 ./...
+      # xk6 builds the extension for every k6 target, Windows included.
+      - name: go build (windows)
+        run: GOOS=windows GOARCH=amd64 go build ./...
+      # Plain `go mod tidy` fails on the k6patched hook files' import of the patched k6's
+      # grpccapture package; -e tidies everything else (see README, Tests).
+      - name: go mod tidy -e leaves go.mod and go.sum unchanged
+        run: go mod tidy -e && git diff --exit-code go.mod go.sum
       - name: Release gate tests
         run: bash scripts/release-gate_test.sh
       - name: SOURCE.md lists the pinned components
         run: bash scripts/check-source-md.sh
       - name: Release tag script tests
         run: bash scripts/tag-release_test.sh
+
+  patched-build:
+    # Builds the real binary (k6 patches applied, every extension linked) and
+    # runs the release gate on it, so a patch that no longer applies or hooked
+    # code that no longer compiles fails the PR.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: "1.26.11"
+          cache: true
+      - name: Install xk6
+        run: go install go.k6.io/xk6/cmd/xk6@v1.4.12
+      - name: Build k6 (linux/amd64)
+        run: GOOS=linux GOARCH=amd64 CGO_ENABLED=0 ./build.sh --output dist/k6
+      - name: Release gate
+        run: bash scripts/release-gate.sh --binary dist/k6 --arch amd64
+      # The hooked code (-tags k6patched) only compiles against the patched k6 that
+      # build.sh left at its fixed path; test it there too, so the pacer and capture
+      # hooks are exercised and not only linked. go.mod is edited in the runner only.
+      - name: go test (k6 patch)
+        run: |
+          cd "$(scripts/patched-k6-dir.sh "$(jq -r .k6Version extensions.json)")"
+          go test -race -count=1 ./internal/lib/netext/grpcext/
+      - name: go test (patched k6)
+        run: |
+          go mod edit -replace "go.k6.io/k6/v2=$(scripts/patched-k6-dir.sh "$(jq -r .k6Version extensions.json)")"
+          go vet -tags k6patched ./...
+          go test -race -count=1 -tags k6patched ./...
