@@ -1,0 +1,53 @@
+package sink
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestStatusMessageWithError(t *testing.T) {
+	long := strings.Repeat("é", 400)
+	cases := []struct {
+		name string
+		view rowView
+		want string
+	}{
+		{"dns failure", rowView{tags: map[string]string{"status": "0", "error_code": "1101", "error": "lookup: no such host"}},
+			"error_code=1101 lookup: no such host"},
+		{"query string removed", rowView{tags: map[string]string{"error_code": "1212", "error": `Get "http://127.0.0.1:9/api?token=abc": connection refused`}},
+			`error_code=1212 Get "http://127.0.0.1:9/api": connection refused`},
+		{"fragment removed", rowView{tags: map[string]string{"error_code": "1000", "error": `Get "https://a.example/cb#token=abc": EOF`}},
+			`error_code=1000 Get "https://a.example/cb": EOF`},
+		{"credentials removed", rowView{tags: map[string]string{"error_code": "1000", "error": `Get "HTTPS://qa:p@ss@a.example/v1": auth Bearer abc.def: EOF`}},
+			`error_code=1000 Get "HTTPS://a.example/v1": auth Bearer REDACTED EOF`},
+		{"code only", rowView{tags: map[string]string{"status": "404", "error_code": "1404"}}, "error_code=1404"},
+		{"text only", rowView{tags: map[string]string{"error": "request timeout"}}, "error_code=0 request timeout"},
+		{"one line", rowView{tags: map[string]string{"error_code": "1000", "error": "first\nsecond  line"}}, "error_code=1000 first second line"},
+		{"capped", rowView{tags: map[string]string{"error_code": "1000", "error": long}}, "error_code=1000 " + long[:2*(maxErrorMessageRunes-16)]},
+		{"no error tags", rowView{tags: map[string]string{"status": "0"}}, "Error"},
+		{"success", rowView{tags: map[string]string{"status": "200", "error_code": "1000"}}, "OK"},
+		{"websocket", rowView{ws: true, wsMessage: "dial: refused", tags: map[string]string{"error_code": "1212"}}, "dial: refused"},
+		{"grpc", rowView{proto: protocolGRPC, grpcCode: "14", tags: map[string]string{"error_code": "1000"}}, "UNAVAILABLE"},
+	}
+	for _, c := range cases {
+		if got := statusMessageWithError(&c.view); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// statusMessage must not change for configurations that do not ask for the error.
+func TestStatusMessageColumnsFromConfig(t *testing.T) {
+	cols, err := compileColumns(mustColumns(`[
+		{"name":"plain","from":"computed:statusMessage"},
+		{"name":"detail","from":"computed:statusMessageWithError"}
+	]`), requestBuiltins, nil, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := rowView{tags: map[string]string{"status": "0", "error_code": "1101", "error": "lookup: no such host"}}
+	want := `{"plain":"Error","detail":"error_code=1101 lookup: no such host"}`
+	if got := string(cols.appendRow(nil, &v)); got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
