@@ -9,17 +9,21 @@ import (
 const maxErrorMessageRunes = 256
 
 // k6's error text can quote the request URL and headers: drop URL credentials,
-// query strings, fragments and bearer tokens before the text is stored.
+// query strings, fragments, bearer and basic credentials and JWTs before the text is
+// stored. Only a double quote ends a URL: Go quotes URLs with it, and a single quote
+// is a valid URL character.
 var (
-	urlUserinfoRe = regexp.MustCompile(`(?i)(https?://)[^\s/"'?#]+@`)
-	urlQueryRe    = regexp.MustCompile(`(?i)(https?://[^\s"'?#]+)[?#][^\s"']*`)
-	bearerRe      = regexp.MustCompile(`(?i)\bbearer\s+\S+`)
+	urlUserinfoRe = regexp.MustCompile(`(?i)(https?://)[^\s/"?#]+@`)
+	urlQueryRe    = regexp.MustCompile(`(?i)(https?://[^\s"?#]+)[?#][^\s"]*`)
+	credentialRe  = regexp.MustCompile(`(?i)\b(bearer|basic)\s+\S+`)
+	jwtRe         = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 )
 
 func redactErrorText(text string) string {
 	text = urlUserinfoRe.ReplaceAllString(text, "$1")
 	text = urlQueryRe.ReplaceAllString(text, "$1")
-	return bearerRe.ReplaceAllString(text, "Bearer REDACTED")
+	text = credentialRe.ReplaceAllString(text, "$1 REDACTED")
+	return jwtRe.ReplaceAllString(text, "REDACTED")
 }
 
 // statusMessageWithError is statusMessage, except that a failed HTTP request

@@ -245,7 +245,7 @@ WebSocket), `errorCount`, `url` (method-prefixed real URL), `requestName`
 `statusMessageWithError` is `statusMessage`, except on a failed HTTP request that
 carries k6's `error_code` or `error` tag: it is then `error_code=<code> <text>`
 on one line (code `0` when only the text is set), at most 256 characters, with URL
-credentials, query strings, fragments and bearer tokens removed.
+credentials, query strings, fragments, bearer and basic credentials and JWTs removed.
 
 gRPC rows (see [gRPC rows](#grpc-rows)) read the same built-ins plus `protocol`
 (empty on request and WebSocket rows, `grpc` or `grpc_stream` on gRPC rows),
