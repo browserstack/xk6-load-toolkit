@@ -62,6 +62,8 @@ expect fail "a collector config module below its security floor" \
   --buildinfo "$(edit 's|(collector/config/configgrpc\t)v1\.71\.0|${1}v0.153.0|')" --arch amd64
 expect fail "grpc below its security floor" \
   --buildinfo "$(edit 's|(\tgoogle.golang.org/grpc\t)v1\.85\.0|${1}v1.83.0|')" --arch amd64
+expect fail "x/net below its security floor" \
+  --buildinfo "$(edit 's|(\tgolang.org/x/net\t)v0\.64\.0|${1}v0.62.0|')" --arch amd64
 expect fail "a floored module missing from the binary" \
   --buildinfo "$(edit '$_ = "" if m|collector/config/confighttp\t|')" --arch amd64
 expect pass "a floored module above its floor" \
