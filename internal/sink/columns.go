@@ -79,11 +79,12 @@ var requestBuiltins = map[string]builtin{
 		}
 		return nonEmpty(v.tags["status"], "0")
 	}},
-	"statusMessage": {kind: kindString, str: statusMessage},
-	"errorCount":    {kind: kindInt, num: errorCount},
-	"url":           {kind: kindString, str: rowURL},
-	"requestName":   {kind: kindString, str: requestName},
-	"group":         {kind: kindString, str: func(v *rowView) string { return v.tags["group"] }},
+	"statusMessage":          {kind: kindString, str: statusMessage},
+	"statusMessageWithError": {kind: kindString, str: statusMessageWithError},
+	"errorCount":             {kind: kindInt, num: errorCount},
+	"url":                    {kind: kindString, str: rowURL},
+	"requestName":            {kind: kindString, str: requestName},
+	"group":                  {kind: kindString, str: func(v *rowView) string { return v.tags["group"] }},
 	"vus": {kind: kindInt, tags: []string{"vu"}, num: func(v *rowView) int64 {
 		if v.ws {
 			return 0
