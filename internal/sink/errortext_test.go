@@ -3,6 +3,9 @@ package sink
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"go.k6.io/k6/v2/metrics"
 )
 
 func TestStatusMessageWithError(t *testing.T) {
@@ -59,5 +62,26 @@ func TestStatusMessageColumnsFromConfig(t *testing.T) {
 	want := `{"plain":"Error","detail":"error_code=1101 lookup: no such host"}`
 	if got := string(cols.appendRow(nil, &v)); got != want {
 		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
+// The buffer drops tags no column reads, so the error tags must survive it.
+func TestStatusMessageWithErrorKeepsTagsThroughBuffer(t *testing.T) {
+	cfg := testSinkConfig()
+	for i := range cfg.Columns {
+		if cfg.Columns[i].Name == "statusMessage" {
+			cfg.Columns[i].From = mustColumns(`[{"name":"statusMessage","from":"computed:statusMessageWithError"}]`)[0].From
+		}
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	b := newMetricBuffer(newRowEngine(cfg), 0, time.Minute)
+	tags := reqTags("1")
+	tags["status"], tags["error_code"], tags["error"] = "0", "1101", "lookup: no such host"
+	b.add(mkSample(metrics.NewRegistry(), "http_reqs", tags, time.Unix(1700000000, 0), 1))
+	rows := decodeRows(t, b.drainAll())
+	if len(rows) != 1 || rows[0].StatusMessage != "error_code=1101 lookup: no such host" {
+		t.Fatalf("got %+v", rows)
 	}
 }
