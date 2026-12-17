@@ -10,16 +10,20 @@ const maxErrorMessageRunes = 256
 
 // k6's error text can quote the request URL and headers: drop URL credentials,
 // query strings, fragments, bearer and basic credentials and JWTs before the text is
-// stored. Only a double quote ends a URL: Go quotes URLs with it, and a single quote
-// is a valid URL character.
+// stored. Go writes a URL as a %q string, so a quoted one ends at its closing quote
+// and may hold spaces and escaped quotes; an unquoted one ends at a space.
 var (
-	urlUserinfoRe = regexp.MustCompile(`(?i)(https?://)[^\s/"?#]+@`)
-	urlQueryRe    = regexp.MustCompile(`(?i)(https?://[^\s"?#]+)[?#][^\s"]*`)
-	credentialRe  = regexp.MustCompile(`(?i)\b(bearer|basic)\s+\S+`)
-	jwtRe         = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
+	quotedUserinfoRe = regexp.MustCompile(`(?i)("https?://)(?:[^"\\/?#]|\\.)*@`)
+	quotedQueryRe    = regexp.MustCompile(`(?i)("https?://(?:[^"\\?#]|\\.)*)[?#](?:[^"\\]|\\.)*`)
+	urlUserinfoRe    = regexp.MustCompile(`(?i)(https?://)[^\s/"?#]+@`)
+	urlQueryRe       = regexp.MustCompile(`(?i)(https?://[^\s"?#]+)[?#][^\s"]*`)
+	credentialRe     = regexp.MustCompile(`(?i)\b(bearer|basic)\s+\S+`)
+	jwtRe            = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 )
 
 func redactErrorText(text string) string {
+	text = quotedUserinfoRe.ReplaceAllString(text, "$1")
+	text = quotedQueryRe.ReplaceAllString(text, "$1")
 	text = urlUserinfoRe.ReplaceAllString(text, "$1")
 	text = urlQueryRe.ReplaceAllString(text, "$1")
 	text = credentialRe.ReplaceAllString(text, "$1 REDACTED")
