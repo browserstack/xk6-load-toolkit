@@ -24,4 +24,11 @@ import (
 	// for CVE-2026-84304 and CVE-2026-84445 (k6 v2.2.0 requires v1.83.0).
 	_ "go.opentelemetry.io/collector/config/configgrpc"
 	_ "go.opentelemetry.io/collector/config/confighttp"
+
+	// Linked by k6 v2.2.0 (which requires v0.57.0) and by most extensions; the
+	// highest requirement in the build was v0.62.0. CVE-2026-97044 (GO-2026-7051,
+	// unbounded IDNA label length in x/net/idna) and CVE-2026-97047
+	// (GO-2026-7052, trailer handling in x/net/http2) are fixed in v0.64.0, the
+	// floor go.mod sets.
+	_ "golang.org/x/net/http2"
 )
