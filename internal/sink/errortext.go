@@ -26,8 +26,8 @@ func redactErrorText(text string) string {
 	text = quotedQueryRe.ReplaceAllString(text, "$1")
 	text = urlUserinfoRe.ReplaceAllString(text, "$1")
 	text = urlQueryRe.ReplaceAllString(text, "$1")
-	text = credentialRe.ReplaceAllString(text, "$1 REDACTED")
-	return jwtRe.ReplaceAllString(text, "REDACTED")
+	text = credentialRe.ReplaceAllString(text, "$1 [REDACTED]")
+	return jwtRe.ReplaceAllString(text, "[REDACTED]")
 }
 
 // statusMessageWithError is statusMessage, except that a failed HTTP request
