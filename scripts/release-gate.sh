@@ -26,6 +26,7 @@ FLOORS=(
   "go.opentelemetry.io/collector/config/configgrpc v1.71.0"
   "go.opentelemetry.io/collector/config/confighttp v1.71.0"
   "google.golang.org/grpc v1.85.0"
+  "golang.org/x/net v0.64.0"
 )
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

@@ -100,6 +100,7 @@ answers, and their versions are in `go.mod`:
 | `go.opentelemetry.io/collector/config/configgrpc` | v1.71.0 | xk6-client-tracing v0.0.10 (which requires v0.153.0) |
 | `go.opentelemetry.io/collector/config/confighttp` | v1.71.0 | xk6-client-tracing v0.0.10 (which requires v0.153.0) |
 | `google.golang.org/grpc` | v1.85.0 | k6 v2.2.0 (which requires v1.83.0); raised by the two floors above |
+| `golang.org/x/net` | v0.64.0 | k6 v2.2.0 (which requires v0.57.0) and most extensions |
 
 Each listed module's source is available from the Go module proxy at that
 version (`https://proxy.golang.org/<module>/@v/<version>.zip`) and is under its
