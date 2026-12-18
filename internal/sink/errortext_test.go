@@ -37,6 +37,8 @@ func TestStatusMessageWithError(t *testing.T) {
 			"error_code=1000 Get https://a.example/cb/[REDACTED]: EOF"},
 		{"newline header jwt removed", rowView{tags: map[string]string{"error_code": "1000", "error": "tok ewogImFsZyI6ICJIUzI1NiIgfQ.eyJzdWIi.c2ln"}},
 			"error_code=1000 tok [REDACTED]"},
+		{"jwt after an underscore prefix in a URL path removed", rowView{tags: map[string]string{"error_code": "1000", "error": "Get https://a.example/token_eyJhbGci.eyJzdWIi.c2ln: EOF"}},
+			"error_code=1000 Get https://a.example/token_[REDACTED]: EOF"},
 		{"ordinary dotted text kept", rowView{tags: map[string]string{"error_code": "1000", "error": "eyes.on.it"}}, "error_code=1000 eyes.on.it"},
 		{"code only", rowView{tags: map[string]string{"status": "404", "error_code": "1404"}}, "error_code=1404"},
 		{"text only", rowView{tags: map[string]string{"error": "request timeout"}}, "error_code=0 request timeout"},

@@ -13,13 +13,15 @@ const maxErrorMessageRunes = 256
 // stored. Go writes a URL as a %q string, so a quoted one ends at its closing quote
 // and may hold spaces and escaped quotes; an unquoted one ends at a space. A JWT header
 // is base64 of `{`: "eyJ" when compact, "ew"/"ey" plus 14+ chars when it has whitespace.
+// jwtRe captures the preceding non-alphanumeric char (RE2 has no lookbehind, and `_`
+// is a word character so `\b` would miss it).
 var (
 	quotedUserinfoRe = regexp.MustCompile(`(?i)("https?://)(?:[^"\\/?#]|\\.)*@`)
 	quotedQueryRe    = regexp.MustCompile(`(?i)("https?://(?:[^"\\?#]|\\.)*)[?#](?:[^"\\]|\\.)*`)
 	urlUserinfoRe    = regexp.MustCompile(`(?i)(https?://)[^\s/"?#]+@`)
 	urlQueryRe       = regexp.MustCompile(`(?i)(https?://[^\s"?#]+)[?#][^\s"]*`)
 	credentialRe     = regexp.MustCompile(`(?i)\b(bearer|basic)\s+\S+`)
-	jwtRe            = regexp.MustCompile(`\be(?:yJ[A-Za-z0-9_-]+|[wy][A-Za-z0-9_-]{14,})\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
+	jwtRe            = regexp.MustCompile(`(^|[^A-Za-z0-9])e(?:yJ[A-Za-z0-9_-]+|[wy][A-Za-z0-9_-]{14,})\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 )
 
 func redactErrorText(text string) string {
@@ -28,7 +30,7 @@ func redactErrorText(text string) string {
 	text = urlUserinfoRe.ReplaceAllString(text, "$1")
 	text = urlQueryRe.ReplaceAllString(text, "$1")
 	text = credentialRe.ReplaceAllString(text, "$1 [REDACTED]")
-	return jwtRe.ReplaceAllString(text, "[REDACTED]")
+	return jwtRe.ReplaceAllString(text, "${1}[REDACTED]")
 }
 
 // statusMessageWithError is statusMessage, except that a failed HTTP request
