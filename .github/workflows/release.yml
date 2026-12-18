@@ -86,7 +86,11 @@ jobs:
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             src="https://github.com/${GH_REPO}/blob/${RECIPE_REF}"
-            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes \
+            # Only the highest tag is Latest: GitHub marks the newest-created release
+            # Latest by default, so a backfill of an older tag would otherwise take it.
+            highest="$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+            if [ "$TAG" = "$highest" ]; then latest=true; else latest=false; fi
+            gh release create "$TAG" --verify-tag --latest="$latest" --title "$TAG" --generate-notes \
               --notes "Corresponding source and build recipe: [SOURCE.md](${src}/SOURCE.md) and [builder.Dockerfile](${src}/builder.Dockerfile). The attached build-info-<arch>.json and go-version-m-<arch>.txt are the records of the reference build of this tag; a build of the same commit in the same directory (toolkitDir) produces the same binary."
           fi
           gh release upload "$TAG" assets/* --clobber
