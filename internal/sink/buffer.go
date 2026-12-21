@@ -56,7 +56,7 @@ type rowEngine struct {
 }
 
 // builtinTags are the tags the computed request values read.
-var builtinTags = []string{"scenario", "status", "url", "name", "method", "group", "vu"}
+var builtinTags = []string{"scenario", "status", "url", "name", "method", "group", "vu", "error", "error_code"}
 
 func newRowEngine(cfg *Config) *rowEngine {
 	cols, _ := compileColumns(cfg.Columns, requestBuiltins, cfg.Constants, "sink.columns")
