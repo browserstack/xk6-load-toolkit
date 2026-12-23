@@ -77,7 +77,7 @@ expect pass "a prerelease of a version above the floor" \
 expect fail "a floored module replaced" \
   --buildinfo "$(edit 's|^(\tdep\tgoogle.golang.org/grpc\t.*)$|$1\n\t=>\tgoogle.golang.org/grpc\tv1.83.0\th1:x|')" --arch amd64
 expect fail "built with another Go than the go.mod toolchain" \
-  --buildinfo "$(edit 's|^(k6-linux-amd64: )go1\.26\.11$|${1}go1.26.8|')" --arch amd64
+  --buildinfo "$(edit 's|^(k6-linux-amd64: )go1\.26\.12$|${1}go1.26.8|')" --arch amd64
 printf 'module x\n\ngo 1.26.0\n' > "$tmp/no-toolchain.mod"
 expect fail "go.mod without a toolchain line" --buildinfo "$INFO" --gomod "$tmp/no-toolchain.mod" --arch amd64
 
