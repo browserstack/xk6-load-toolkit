@@ -2,7 +2,7 @@ module github.com/browserstack/xk6-load-toolkit
 
 go 1.26.0
 
-toolchain go1.26.12
+toolchain go1.26.11
 
 require (
 	github.com/golang/protobuf v1.5.4
