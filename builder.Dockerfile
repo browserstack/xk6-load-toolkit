@@ -11,7 +11,7 @@
 #
 # The Go image digest and the xk6 version are the pins SOURCE.md lists under
 # "Build tools"; scripts/check-source-md.sh fails when they disagree.
-FROM --platform=linux/amd64 golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS k6-builder
+FROM --platform=linux/amd64 golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS k6-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git jq && \
     rm -rf /var/lib/apt/lists/*
