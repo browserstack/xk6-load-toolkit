@@ -18,6 +18,8 @@ import (
 	"go.k6.io/k6/v2/errext/exitcodes"
 	"go.k6.io/k6/v2/metrics"
 	"go.k6.io/k6/v2/output"
+
+	"github.com/browserstack/xk6-load-toolkit/internal/failflag"
 )
 
 // Name is the value passed to `k6 run --out`.
@@ -126,6 +128,14 @@ type sink struct {
 	cardinalityHit atomic.Bool
 	seenFlags      []seenFlag
 	seenByMetric   map[string][]*atomic.Bool
+
+	// Records (sink.records): nil recordsCfg means off; records is nil without a path.
+	recordsCfg *RecordsConfig
+	records    *recordWriter
+	// checksPassed counts passed check samples that passed the check filter;
+	// checksPassedWritten is the count last written to the records file.
+	checksPassed        atomic.Int64
+	checksPassedWritten int64
 }
 
 // seenFlag is one summary.keys.seen entry: set once a sample of its metric arrives.
@@ -224,6 +234,8 @@ func newSink(cfg *Config, checks CheckFilter) *sink {
 		}
 	}
 
+	s.recordsCfg = cfg.Records
+
 	if cfg.CheckFilter {
 		s.checkFilter = checks
 		// A fully filtered run reports empty, so the resolved mode is logged.
@@ -306,6 +318,17 @@ func (s *sink) Start() error {
 		}
 	}
 
+	if s.recordsCfg != nil && s.recordsCfg.FailureFlag && s.recordsCfg.FailureMarker != "" {
+		failflag.ShareThrough(s.recordsCfg.FailureMarker)
+	}
+	if s.recordsCfg != nil && s.recordsCfg.Path != "" {
+		w, err := openRecords(s.recordsCfg.Path, s.recordsCfg.MaxBytes)
+		if err != nil {
+			return fmt.Errorf("open records file: %w", err)
+		}
+		s.records = w
+	}
+
 	s.wg.Add(1)
 	go s.runFlusher()
 	return nil
@@ -314,6 +337,8 @@ func (s *sink) Start() error {
 func (s *sink) Stop() error {
 	close(s.stopCh)
 	s.wg.Wait()
+	s.writeChecksPassed()
+	s.records.close()
 	flushErr := s.flushAll()
 	// Whatever the final flush could not deliver is lost with the process: a
 	// failed final check insert, or checks never reached because the request
@@ -419,10 +444,12 @@ func (s *sink) AddMetricSamples(sampleContainers []metrics.SampleContainer) {
 
 			metricName := sampleMetricName(sample)
 			// A seen metric only sets its summary flags; it never becomes a row.
-			if flags, ok := s.seenByMetric[metricName]; ok {
-				for _, f := range flags {
-					f.Store(true)
-				}
+			// The records still observe it.
+			seenFlags, seen := s.seenByMetric[metricName]
+			for _, f := range seenFlags {
+				f.Store(true)
+			}
+			if seen && s.recordsCfg == nil {
 				continue
 			}
 			tags := extractTags(sample)
@@ -437,6 +464,12 @@ func (s *sink) AddMetricSamples(sampleContainers []metrics.SampleContainer) {
 			// A check recorded against a request the tag filter skipped must not
 			// reach the markers or the assertion rows.
 			if metricName == checkMetric && s.checkFilter != nil && s.checkFilter.DropsCheck(groupTag, hasGroupTag) {
+				continue
+			}
+			if s.recordsCfg != nil {
+				s.observeRecords(metricName, sample.Time, sample.Value, tags)
+			}
+			if seen {
 				continue
 			}
 
@@ -494,6 +527,8 @@ func (s *sink) runFlusher() {
 	for {
 		select {
 		case <-ticker.C:
+			s.writeChecksPassed()
+			s.records.flush()
 			if err := s.flushReady(); err != nil {
 				logf("flush error: %v", err)
 			}

@@ -1,8 +1,8 @@
 // Package loadtoolkit is a k6 extension with independently configured
 // capabilities: an output that posts request, WebSocket, gRPC and check rows as
-// JSONEachRow, a request-rate limiter module, a tag filter module and a gRPC
-// call capture. All configuration comes from one JSON document in
-// XK6_LOAD_TOOLKIT_CONFIG.
+// JSONEachRow, a request-rate limiter module, a tag filter module, a
+// failure-flag module and a gRPC call capture. All configuration comes from one
+// JSON document in XK6_LOAD_TOOLKIT_CONFIG.
 //
 // The package exports nothing. k6 reaches the capabilities through the
 // registrations below (--out load-toolkit-sink, and the k6/x/load-toolkit/* JS
@@ -15,6 +15,7 @@ import (
 
 	"github.com/browserstack/xk6-load-toolkit/internal/config"
 	_ "github.com/browserstack/xk6-load-toolkit/internal/depfloor" // version floors for modules the pinned extensions link
+	"github.com/browserstack/xk6-load-toolkit/internal/failflag"
 	"github.com/browserstack/xk6-load-toolkit/internal/grpccapture"
 	"github.com/browserstack/xk6-load-toolkit/internal/sink"
 	tagfilter "github.com/browserstack/xk6-load-toolkit/internal/tag-filter"
@@ -31,6 +32,7 @@ func init() {
 	thr := throughput.NewModule(config.Throughput)
 	modules.Register(throughput.ModuleName, thr)
 	modules.Register(tagfilter.ModuleName, tagfilter.NewModule(config.TagFilter))
+	modules.Register(failflag.ModuleName, &failflag.RootModule{})
 	registerGRPCHooks(thr)
 }
 
